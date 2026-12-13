@@ -16,6 +16,8 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _daemonCts;
     private bool _daemonStarted;
     private bool _e2eScheduled;
+    private bool _forceClose;
+    private bool _exitRequested;
     private readonly Dictionary<long, string> _submissionPermits = new();
     private long _cancellationGeneration;
 
@@ -23,6 +25,43 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Loaded += OnLoaded;
+        Closing += OnWindowClosing;
+        StateChanged += OnWindowStateChanged;
+        System.Windows.Application.Current.SessionEnding += (_, _) => _exitRequested = true;
+    }
+
+    private void OnWindowStateChanged(object? sender, EventArgs e)
+    {
+        // Minimize button -> tray instead of taskbar.
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+            Hide();
+            Log.Info("window minimized to tray");
+        }
+    }
+
+    private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_forceClose || _exitRequested) return;
+        e.Cancel = true;
+        var prompt = new ClosePromptWindow { Owner = this };
+        prompt.ShowDialog();
+        switch (prompt.Choice)
+        {
+            case CloseChoice.Tray:
+                WindowState = WindowState.Normal;
+                Hide();
+                Log.Info("window closed to tray");
+                break;
+            case CloseChoice.Close:
+                _forceClose = true;
+                Close();
+                break;
+            default:
+                Log.Info("close cancelled by user");
+                break;
+        }
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -85,6 +124,12 @@ public partial class MainWindow : Window
 
             InitTray();
             EnsureExplorerMenu();
+
+            if (Options.TestTrayCycle)
+            {
+                _ = RunTrayCycleTestAsync();
+                return;
+            }
 
             if (Options.Mode == "local")
             {
@@ -680,12 +725,7 @@ public partial class MainWindow : Window
                 ? System.Drawing.Icon.ExtractAssociatedIcon(exePath) ?? System.Drawing.SystemIcons.Application
                 : System.Drawing.SystemIcons.Application;
             var menu = new System.Windows.Forms.ContextMenuStrip();
-            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Open MusePort", null, (_, _) =>
-            {
-                Show();
-                WindowState = WindowState.Normal;
-                Activate();
-            }));
+            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Open MusePort", null, (_, _) => RestoreFromTray()));
             menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Manage local file access…", null, async (_, _) =>
             {
                 ShowGrantsDialog();
@@ -697,7 +737,11 @@ public partial class MainWindow : Window
                 await PushFileAccessSettingsAsync(WebView.CoreWebView2);
             }));
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Quit", null, (_, _) => System.Windows.Application.Current.Shutdown()));
+            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Quit", null, (_, _) =>
+            {
+                _exitRequested = true;
+                System.Windows.Application.Current.Shutdown();
+            }));
             _tray = new System.Windows.Forms.NotifyIcon
             {
                 Text = "MusePort — Muse for Windows (port)",
@@ -705,14 +749,34 @@ public partial class MainWindow : Window
                 ContextMenuStrip = menu,
                 Visible = true,
             };
-            _tray.DoubleClick += (_, _) =>
-            {
-                Show();
-                WindowState = WindowState.Normal;
-                Activate();
-            };
+            _tray.DoubleClick += (_, _) => RestoreFromTray();
         }
         catch (Exception ex) { Log.Warn($"tray init failed: {ex.Message}"); }
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
+        Log.Info("window restored from tray");
+    }
+
+    private async Task RunTrayCycleTestAsync()
+    {
+        try
+        {
+            await Task.Delay(3000);
+            Log.Info($"tray-cycle start: visible={IsVisible}");
+            WindowState = WindowState.Minimized; // triggers StateChanged -> Hide()
+            await Task.Delay(1500);
+            Log.Info($"tray-cycle after minimize: visible={IsVisible} (expect False)");
+            RestoreFromTray();
+            await Task.Delay(1500);
+            Log.Info($"tray-cycle after restore: visible={IsVisible} (expect True)");
+        }
+        catch (Exception ex) { Log.Warn($"tray-cycle failed: {ex.Message}"); }
+        System.Windows.Application.Current.Shutdown();
     }
 
     protected override void OnClosed(EventArgs e)
