@@ -1,0 +1,16 @@
+# Proprietary input — never publish
+*.dmg
+extracted/
+
+# Build output
+port/MusePort/bin/
+port/MusePort/obj/
+
+# IDE / user state
+*.user
+.vs/
+
+# Runtime state (live copies are in LocalAppData)
+node.json
+grants.json
+*.log
