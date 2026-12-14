@@ -96,6 +96,9 @@ public partial class OverlayWindow : Window
         _source?.RemoveHook(WndProc);
     }
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
     private void PositionBottomRight()
     {
         // SizeToContent: wait until layout has produced a real size.
@@ -104,9 +107,17 @@ public partial class OverlayWindow : Window
             Dispatcher.BeginInvoke(new Action(PositionBottomRight), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             return;
         }
-        var area = SystemParameters.WorkArea;
-        Left = area.Right - ActualWidth - 12;
-        Top = area.Bottom - ActualHeight - 12;
+        // Position in physical pixels (WPF DIPs misplace on scaled/multi-monitor setups).
+        var handle = new WindowInteropHelper(this).Handle;
+        var screen = System.Windows.Forms.Screen.FromHandle(handle) ?? System.Windows.Forms.Screen.PrimaryScreen;
+        var area = screen.WorkingArea;
+        var src = PresentationSource.FromVisual(this);
+        var m = src?.CompositionTarget?.TransformToDevice;
+        var scaleX = m?.M11 ?? 1.0;
+        var scaleY = m?.M22 ?? scaleX;
+        var x = area.Right - (int)Math.Round(ActualWidth * scaleX) - 12;
+        var y = area.Bottom - (int)Math.Round(ActualHeight * scaleY) - 12;
+        SetWindowPos(handle, (IntPtr)(-1), x, y, 0, 0, 0x0001 | 0x0010); // NOSIZE | NOACTIVATE, HWND_TOPMOST
     }
 
     private void StartAvatarAnimation()
