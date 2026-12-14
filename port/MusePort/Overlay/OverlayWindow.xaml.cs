@@ -117,6 +117,7 @@ public partial class OverlayWindow : Window
         var scaleY = m?.M22 ?? scaleX;
         var x = area.Right - (int)Math.Round(ActualWidth * scaleX) - 12;
         var y = area.Bottom - (int)Math.Round(ActualHeight * scaleY) - 12;
+        Log.Net($"overlay position: area={area} scale=({scaleX:0.00},{scaleY:0.00}) actual=({ActualWidth:0},{ActualHeight:0}) -> ({x},{y})");
         SetWindowPos(handle, (IntPtr)(-1), x, y, 0, 0, 0x0001 | 0x0010); // NOSIZE | NOACTIVATE, HWND_TOPMOST
     }
 
