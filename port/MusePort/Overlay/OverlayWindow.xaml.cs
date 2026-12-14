@@ -98,11 +98,15 @@ public partial class OverlayWindow : Window
 
     private void PositionBottomRight()
     {
+        // SizeToContent: wait until layout has produced a real size.
+        if (ActualHeight < 50 || ActualWidth < 50)
+        {
+            Dispatcher.BeginInvoke(new Action(PositionBottomRight), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            return;
+        }
         var area = SystemParameters.WorkArea;
-        var w = ActualWidth > 0 ? ActualWidth : (double.IsNaN(Width) ? 360 : Width);
-        var h = ActualHeight > 0 ? ActualHeight : (double.IsNaN(Height) ? 90 : Height);
-        Left = area.Right - w - 12;
-        Top = area.Bottom - h - 12;
+        Left = area.Right - ActualWidth - 12;
+        Top = area.Bottom - ActualHeight - 12;
     }
 
     private void StartAvatarAnimation()
