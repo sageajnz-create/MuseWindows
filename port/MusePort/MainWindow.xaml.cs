@@ -20,6 +20,9 @@ public partial class MainWindow : Window
     private bool _exitRequested;
     private readonly Dictionary<long, string> _submissionPermits = new();
     private long _cancellationGeneration;
+    private readonly Dictionary<string, TaskCompletionSource<string?>> _sendResultWaiters = new();
+    private readonly object _sendResultGate = new();
+    private readonly SemaphoreSlim _askLock = new(1, 1);
 
     public MainWindow()
     {
@@ -139,6 +142,12 @@ public partial class MainWindow : Window
             {
                 _ = RunTrayCycleTestAsync();
                 return;
+            }
+
+            if (Options.TestOverlayAsk)
+            {
+                _ = RunOverlayAskTestAsync();
+                // fall through: navigation/init proceed as normal
             }
 
             if (Options.Mode == "local")
@@ -410,6 +419,23 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (action == "sendResult")
+        {
+            var sid = payload.TryGetProperty("sendId", out var sv) ? sv.GetString() : null;
+            var ok = payload.TryGetProperty("ok", out var ov) && ov.ValueKind == JsonValueKind.True;
+            var mid = payload.TryGetProperty("messageId", out var mv) ? mv.GetString() : null;
+            if (sid is not null)
+            {
+                TaskCompletionSource<string?>? tcs = null;
+                lock (_sendResultGate)
+                {
+                    if (_sendResultWaiters.TryGetValue(sid, out tcs)) _sendResultWaiters.Remove(sid);
+                }
+                tcs?.TrySetResult(ok ? mid : null);
+            }
+            return;
+        }
+
         // Local file-access actions (grants model + settings snapshot).
         if (await HandleFileAccessActionAsync(core, action, payload)) return;
 
@@ -496,6 +522,124 @@ public partial class MainWindow : Window
             _grants = dlg.Edited;
             GrantsStore.Save(_grants);
             Log.Info($"grants saved: profileMode={_grants.ProfileMode} blocked={_grants.BlockedFolders.Count} allowed={_grants.AllowedFolders.Count}");
+        }
+    }
+
+    /// <summary>
+    /// Cloud Ask route for the Woob overlay: sends a capture to Muse chat via
+    /// endoHatch.send (JS uploads it through our endoRupload bridge), then
+    /// collects the assistant reply from daemon-connection chat events.
+    /// Returns the answer text, or null on failure/timeout.
+    /// </summary>
+    public async Task<string?> AskWoobAsync(string capturePath, string question)
+    {
+        if (!await _askLock.WaitAsync(0)) return null;
+        string? sendId = null;
+        TaskCompletionSource<string>? replyTcs = null;
+        string? ourMessageId = null;
+        string? assistantId = null;
+        var accum = new System.Text.StringBuilder();
+
+        void OnChatEvent(JsonElement root)
+        {
+            try
+            {
+                if (!root.TryGetProperty("event", out var evEl) || evEl.ValueKind != JsonValueKind.String) return;
+                var ev = evEl.GetString();
+                var payload = root.TryGetProperty("payload", out var pl) ? pl : default;
+                string? PS(string n) => payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+                string? MetaStr(string n) =>
+                    payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("metadata", out var md)
+                    && md.ValueKind == JsonValueKind.Object && md.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String
+                        ? v.GetString() : null;
+
+                if (ev == "delta.message_start")
+                {
+                    if (assistantId is null)
+                    {
+                        var replyTo = PS("reply_to_message_id") ?? PS("in_reply_to_message_id") ?? PS("parent_message_id") ?? MetaStr("reply_to_message_id");
+                        if (replyTo is null || ourMessageId is null || replyTo == ourMessageId)
+                            assistantId = PS("message_id") ?? MetaStr("message_id");
+                    }
+                }
+                else if (ev == "delta.text_append")
+                {
+                    var mid = PS("message_id");
+                    // First assistant text_append after our send defines the reply message.
+                    if (assistantId is null && mid is not null && mid != ourMessageId) assistantId = mid;
+                    if (mid is not null && mid == assistantId)
+                    {
+                        var t = PS("text");
+                        if (t is not null) lock (accum) accum.Append(t);
+                    }
+                }
+                else if (ev == "delta.message_done" && assistantId is not null && PS("message_id") == assistantId)
+                {
+                    string text;
+                    lock (accum) text = accum.ToString();
+                    if (string.IsNullOrWhiteSpace(text))
+                        text = PS("display_text") ?? PS("content") ?? PS("text") ?? "";
+                    replyTcs?.TrySetResult(text);
+                }
+            }
+            catch { /* correlation is best-effort */ }
+        }
+
+        try
+        {
+            var core = WebView.CoreWebView2;
+            if (core is null || !_initSent) return null;
+            var bytes = await File.ReadAllBytesAsync(capturePath);
+            if (bytes.Length > 40 * 1024 * 1024) return null;
+
+            sendId = Guid.NewGuid().ToString();
+            var resultTcs = new TaskCompletionSource<string?>();
+            lock (_sendResultGate) _sendResultWaiters[sendId] = resultTcs;
+            replyTcs = new TaskCompletionSource<string>();
+            Daemon.DaemonClient.ChatEventReceived += OnChatEvent;
+
+            var attach = new[]
+            {
+                new Dictionary<string, object?>
+                {
+                    ["dataBase64"] = Convert.ToBase64String(bytes),
+                    ["mimeType"] = "image/png",
+                    ["filename"] = Path.GetFileName(capturePath),
+                    ["category"] = "image",
+                },
+            };
+            var script = $"(()=>{{try{{window.endoHatch.send({JsonSerializer.Serialize(question)}, {JsonSerializer.Serialize(attach)}, {JsonSerializer.Serialize(sendId)}); return 'sent';}}catch(e){{return 'err:'+e.message}}}})()";
+            var sendRes = await core.ExecuteScriptAsync(script);
+            Log.Info($"AskWoob send -> {sendRes}");
+
+            var resultDone = await Task.WhenAny(resultTcs.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+            ourMessageId = resultDone == resultTcs.Task ? resultTcs.Task.Result : null;
+            if (ourMessageId is null)
+            {
+                Log.Warn("AskWoob: send was not accepted (no messageId)");
+                return null;
+            }
+            Log.Info($"AskWoob messageId={ourMessageId}; waiting for reply");
+
+            var replyDone = await Task.WhenAny(replyTcs.Task, Task.Delay(TimeSpan.FromSeconds(120)));
+            if (replyDone == replyTcs.Task && replyTcs.Task.Result.Trim().Length > 0)
+                return replyTcs.Task.Result.Trim();
+            string partial;
+            lock (accum) partial = accum.ToString().Trim();
+            return partial.Length > 0 ? partial : null;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"AskWoob failed: {ex.Message}");
+            return null;
+        }
+        finally
+        {
+            Daemon.DaemonClient.ChatEventReceived -= OnChatEvent;
+            if (sendId is not null)
+                lock (_sendResultGate) _sendResultWaiters.Remove(sendId);
+            _askLock.Release();
         }
     }
 
@@ -816,6 +960,25 @@ public partial class MainWindow : Window
         WindowState = WindowState.Normal;
         Activate();
         Log.Info("window restored from tray");
+    }
+
+    private async Task RunOverlayAskTestAsync()
+    {
+        try
+        {
+            var waited = 0;
+            while (!_initSent && waited < 30000) { await Task.Delay(500); waited += 500; }
+            await Task.Delay(2000);
+            Activate();
+            await Task.Delay(500);
+            var path = Overlay.CaptureService.CaptureForegroundWindow();
+            Log.Info($"overlay-ask test capture: {path ?? "(null)"}");
+            if (path is null) { System.Windows.Application.Current.Shutdown(); return; }
+            var answer = await AskWoobAsync(path, "Describe this app window in one short sentence.");
+            Log.Info($"overlay-ask answer: {answer ?? "(null)"}");
+        }
+        catch (Exception ex) { Log.Warn($"overlay-ask test failed: {ex.Message}"); }
+        System.Windows.Application.Current.Shutdown();
     }
 
     private async Task RunTrayCycleTestAsync()

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
@@ -57,6 +58,10 @@ public partial class OverlayWindow : Window
 
     private bool _clickThrough;
     private HwndSource? _source;
+
+    /// <summary>Cloud ask route: (capturePath, question) -> answer text, or null on failure.
+    /// Set by the app host (MainWindow.AskWoobAsync).</summary>
+    public Func<string, string, Task<string?>>? CloudAskAsync { get; set; }
 
     public OverlayWindow()
     {
@@ -196,12 +201,40 @@ public partial class OverlayWindow : Window
                 return;
             }
 
+            Log.Info($"Woob overlay capture saved: {path}");
+
+            if (CloudAskAsync is not null)
+            {
+                CardTitle.Text = "Asking Woob...";
+                CardBody.Text = "Sent the capture to Muse chat.";
+                CardStatus.Text = "Waiting for Woob's reply...";
+                try
+                {
+                    var answer = await CloudAskAsync(path,
+                        "Describe what's happening in this game screenshot and what I should do next. Be brief (max 40 words).");
+                    if (!string.IsNullOrWhiteSpace(answer))
+                    {
+                        var clean = answer.Trim();
+                        var firstSentence = clean.Split(new[] { ". ", ".\n" }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? clean;
+                        CardTitle.Text = firstSentence.Length > 120 ? firstSentence[..120] + "…" : firstSentence;
+                        CardBody.Text = clean.Length > 600 ? clean[..600] + "…" : clean;
+                        CardStatus.Text = "Answered by Woob in Muse chat too.";
+                        Log.Info($"Woob overlay answer received ({clean.Length} chars)");
+                        return;
+                    }
+                    Log.Warn("Woob overlay cloud ask returned no answer; falling back to stub");
+                }
+                catch (Exception cex)
+                {
+                    Log.Warn($"Woob overlay cloud ask failed: {cex.Message}");
+                }
+            }
+
             CardTitle.Text = "Got it";
             CardBody.Text = $"Saved {Path.GetFileName(path)} locally. " +
-                            "Cloud answer path is stubbed for the next step: " +
-                            "screenshot plus question to Woob, answer lands here.";
-            CardStatus.Text = "Stub answer. Cloud route integration next.";
-            Log.Info($"Woob overlay capture saved: {path}");
+                            "Cloud answer unavailable right now — open MusePort and ask there.";
+            CardStatus.Text = "Local capture only.";
+            Log.Info($"Woob overlay capture saved (stub): {path}");
         }
         catch (Exception ex)
         {

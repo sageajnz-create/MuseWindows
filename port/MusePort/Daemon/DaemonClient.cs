@@ -11,6 +11,8 @@ namespace MusePort.Daemon;
 /// </summary>
 public static class DaemonClient
 {
+    /// <summary>Chat/subscription events from the daemon connection (delta.*, message.*, …).</summary>
+    public static event Action<JsonElement>? ChatEventReceived;
     public static string BuildGatewayUrl(VmCredentials creds, string requestId)
     {
         // Mirrors tbt(): wss://hatch.metaaivm.com/v1/noise?vm_id&auth_token&notary_token&app_id&app_version&request_id
@@ -214,6 +216,7 @@ public static class DaemonClient
             }
 
             using var client = new GatewayClient();
+            client.ChatEvent = root => ChatEventReceived?.Invoke(root);
             var serverNodeId = "";
             client.OnInvokeEvent = async invoke =>
             {

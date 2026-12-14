@@ -38,6 +38,9 @@ public sealed class GatewayClient : IDisposable
     /// <summary>Handler for node.invoke.request events arriving on event streams.</summary>
     public Func<InvokeEventInfo, Task>? OnInvokeEvent;
 
+    /// <summary>Raised for chat/subscription events (delta.*, message.*, etc.) as parsed JSON roots.</summary>
+    public Action<System.Text.Json.JsonElement>? ChatEvent;
+
     private readonly HashSet<long> _eventStreams = new();
     private readonly Dictionary<long, System.Text.StringBuilder> _eventBuffers = new();
 
@@ -293,7 +296,17 @@ public sealed class GatewayClient : IDisposable
                 var method = root.TryGetProperty("method", out var m) ? m.GetString() : null;
                 if (method != "node.invoke.request")
                 {
-                    Log.Net($"event stream={streamId} method={method}");
+                    if (root.TryGetProperty("event", out var ev) && ev.ValueKind == System.Text.Json.JsonValueKind.String)
+                    {
+                        var evName = ev.GetString();
+                        if (evName is "delta.message_start" or "delta.message_done" or "message.assistant" or "message.user")
+                        {
+                            var mid = root.TryGetProperty("payload", out var pl) && pl.ValueKind == System.Text.Json.JsonValueKind.Object
+                                && pl.TryGetProperty("message_id", out var mv) ? mv.GetString() : null;
+                            Log.Net($"chat event {evName} message_id={mid}");
+                        }
+                        try { ChatEvent?.Invoke(root.Clone()); } catch (Exception ex) { Log.Warn($"chat event handler failed: {ex.Message}"); }
+                    }
                     continue;
                 }
                 var p = root.TryGetProperty("params", out var par) ? par.Clone() : default;
