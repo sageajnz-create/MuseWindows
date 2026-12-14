@@ -24,6 +24,8 @@ public partial class MainWindow : Window
     private readonly object _sendResultGate = new();
     private readonly SemaphoreSlim _askLock = new(1, 1);
     private string? _sideSessionId;
+    private string? _lastConnectionState;
+    private bool _recoveryReloadPending;
 
     public MainWindow()
     {
@@ -53,6 +55,25 @@ public partial class MainWindow : Window
             }
             var res = await core.ExecuteScriptAsync("window.endoHatch?.ensureLiveConnection?.()");
             Log.Info($"gateway recovered: nudged chat redial -> {res}");
+
+            // The nudge alone doesn't always clear the JS "reconnect attempts
+            // exhausted" state (observed 2026-12-15: daemon healthy, chat stuck
+            // in error for minutes). If the chat is still in error after a grace
+            // period, reload the page to reset its gateway state; the ready
+            // handler re-inits (we clear _initSent) and reconnects.
+            await Task.Delay(8000);
+            if (_lastConnectionState == "error")
+            {
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (_recoveryReloadPending) return;
+                    _recoveryReloadPending = true;
+                    _initSent = false;
+                    _lastConnectionState = null;
+                    Log.Info("gateway recovered: chat still in error state; reloading page to redial");
+                    core.Reload();
+                });
+            }
         }
         catch (Exception ex) { Log.Warn($"gateway-recovered nudge failed: {ex.Message}"); }
     }
@@ -267,6 +288,7 @@ public partial class MainWindow : Window
     private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
         Log.Info($"NavigationCompleted success={e.IsSuccess} status={e.WebErrorStatus} uri={WebView.CoreWebView2?.Source}");
+        _recoveryReloadPending = false; // page (re)loaded: future recoveries may reload again
         if (Options.TestDaemonE2e && !_e2eScheduled)
         {
             _e2eScheduled = true;
@@ -422,6 +444,9 @@ public partial class MainWindow : Window
         var payload = root.TryGetProperty("payload", out var pl) ? pl : default;
         var action = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "";
         Log.Bridge($"endoHatch action={action} payload={Snippet(payload.GetRawText())}");
+
+        if (action == "connectionState" && payload.TryGetProperty("state", out var stateEl))
+            _lastConnectionState = stateEl.GetString();
 
         if (action == "ready")
         {
