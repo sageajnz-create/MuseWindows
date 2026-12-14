@@ -31,12 +31,14 @@ public partial class OverlayWindow : Window
     //   Ctrl+Shift+A  Ask: capture foreground window, show card
     //   Ctrl+Shift+T  toggle click-through
     //   Ctrl+Shift+H  minimize / restore answer card (M alias via Ctrl+Shift+M)
+    //   Ctrl+Shift+L  watch mode (live companion loop) on/off
     private const int HotkeyShowHide = 0xB001;
     private const int HotkeyAsk = 0xB002;
     private const int HotkeyClickThrough = 0xB003;
     private const int HotkeyToggleCard = 0xB004;
     private const int HotkeyToggleCardAlt = 0xB005;
     private const int HotkeyCompanionToggle = 0xB006;
+    private const int HotkeyWatchToggle = 0xB007;
 
     private const uint ModControl = 0x0002;
     private const uint ModShift = 0x0004;
@@ -46,6 +48,7 @@ public partial class OverlayWindow : Window
     private const uint VkH = 0x48;
     private const uint VkM = 0x4D;
     private const uint VkW = 0x57;
+    private const uint VkL = 0x4C;
 
     private const int GwlExStyle = -20;
     private const int WsExTransparent = 0x00000020;
@@ -78,6 +81,24 @@ public partial class OverlayWindow : Window
     /// flips persisted companion state (tray menu shares the same path).</summary>
     public Action? CompanionToggleRequested { get; set; }
 
+    /// <summary>Invoked by Ctrl+Shift+L; the host flips persisted watch state.</summary>
+    public Action? WatchToggleRequested { get; set; }
+
+    // ---- Watch mode (live companion loop) ----
+    private const int WatchIntervalSeconds = 15;
+    private const int WatchMinAskSeconds = 60;
+    private const double WatchChangeThreshold = 6.0; // mean abs diff (0-255) on 32x18 signature
+    private System.Windows.Threading.DispatcherTimer? _watchTimer;
+    private bool _watchEnabled;
+    private bool _watchInFlight;
+    private byte[]? _lastWatchFrame;
+    private DateTime _lastWatchAskUtc = DateTime.MinValue;
+
+    private const string WatchPrompt =
+        "You're live-watching my screen as my gaming companion. If something notable is happening right now " +
+        "(big fight, death or low HP, rare loot, boss, stuck/confused moment, funny fail), reply in at most 40 words: " +
+        "what you see plus one quick tip or roast. If nothing notable, reply with only the word: SILENT";
+
     public OverlayWindow()
     {
         InitializeComponent();
@@ -101,8 +122,9 @@ public partial class OverlayWindow : Window
 
         RegisterMasterHotkey();
         if (Options.CompanionEnabled) RegisterHotkeys();
+        if (Options.CompanionEnabled && Options.CompanionWatchEnabled) StartWatch();
 
-        Log.Info("Woob overlay loaded (Ctrl+Shift+W companion on/off, Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+H minimize card, Ctrl+Shift+T click-through)");
+        Log.Info("Woob overlay loaded (Ctrl+Shift+W companion on/off, Ctrl+Shift+L watch, Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+H minimize card, Ctrl+Shift+T click-through)");
     }
 
     private void RegisterMasterHotkey()
@@ -120,6 +142,7 @@ public partial class OverlayWindow : Window
         RegisterHotKey(_hwnd, HotkeyClickThrough, ModControl | ModShift, VkT);
         RegisterHotKey(_hwnd, HotkeyToggleCard, ModControl | ModShift, VkH);
         RegisterHotKey(_hwnd, HotkeyToggleCardAlt, ModControl | ModShift, VkM);
+        RegisterHotKey(_hwnd, HotkeyWatchToggle, ModControl | ModShift, VkL);
         _hotkeysRegistered = true;
     }
 
@@ -131,6 +154,7 @@ public partial class OverlayWindow : Window
         UnregisterHotKey(_hwnd, HotkeyClickThrough);
         UnregisterHotKey(_hwnd, HotkeyToggleCard);
         UnregisterHotKey(_hwnd, HotkeyToggleCardAlt);
+        UnregisterHotKey(_hwnd, HotkeyWatchToggle);
         _hotkeysRegistered = false;
     }
 
@@ -143,17 +167,141 @@ public partial class OverlayWindow : Window
             if (!IsVisible) Show();
             RegisterHotkeys();
             PositionBottomRight();
+            if (Options.CompanionWatchEnabled) StartWatch();
         }
         else
         {
+            StopWatch();
             UnregisterHotkeys();
             if (IsVisible) Hide();
         }
         Log.Info($"Woob companion {(enabled ? "enabled" : "disabled")}");
     }
 
+    /// <summary>Watch mode on/off (host persists the setting; companion must be on to start).</summary>
+    public void SetWatchEnabled(bool enabled)
+    {
+        _watchEnabled = enabled;
+        if (enabled && Options.CompanionEnabled)
+        {
+            StartWatch();
+        }
+        else
+        {
+            StopWatch();
+        }
+        Log.Info($"Woob watch mode {(enabled ? "on" : "off")}");
+    }
+
+    private void StartWatch()
+    {
+        _watchEnabled = true;
+        _watchTimer ??= new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(WatchIntervalSeconds),
+        };
+        _watchTimer.Tick -= OnWatchTimerTick;
+        _watchTimer.Tick += OnWatchTimerTick;
+        if (!_watchTimer.IsEnabled) _watchTimer.Start();
+        CaptureDot.Visibility = Visibility.Visible;
+        _ = WatchTickAsync();
+        Log.Info($"Woob watch mode started (every {WatchIntervalSeconds}s, min {WatchMinAskSeconds}s between asks)");
+    }
+
+    private void StopWatch()
+    {
+        _watchTimer?.Stop();
+        _watchInFlight = false;
+        _lastWatchFrame = null;
+        CaptureDot.Visibility = Visibility.Collapsed;
+    }
+
+    private async void OnWatchTimerTick(object? sender, EventArgs e) => await WatchTickAsync();
+
+    private async Task WatchTickAsync()
+    {
+        if (_watchInFlight || !_watchEnabled || !Options.CompanionEnabled || CloudAskAsync is null) return;
+        _watchInFlight = true;
+        string? path = null;
+        try
+        {
+            var fg = CaptureService.ForegroundInfo();
+            var parts = fg.Split('|', 2);
+            var process = parts.Length > 0 ? parts[0] : "";
+            var title = parts.Length > 1 ? parts[1] : "";
+            if (process.Equals("MusePort", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Muse (Windows port)", StringComparison.OrdinalIgnoreCase)
+                || title.Equals("Program Manager", StringComparison.OrdinalIgnoreCase)
+                || title.Length == 0)
+            {
+                _lastWatchFrame = null; // fresh baseline when a real window comes back
+                Log.Net($"watch: skipping foreground ({fg})");
+                return;
+            }
+
+            path = await Task.Run(CaptureService.CaptureForegroundWindow);
+            if (path is null) return;
+
+            var sig = CaptureService.FrameSignature(path);
+            if (sig is null) return;
+            var diff = _lastWatchFrame is null ? 999.0 : CaptureService.MeanAbsDiff(_lastWatchFrame, sig);
+            _lastWatchFrame = sig;
+            if (diff < WatchChangeThreshold)
+            {
+                Log.Net($"watch: screen unchanged (diff {diff:0.0}), skipping");
+                return;
+            }
+            if ((DateTime.UtcNow - _lastWatchAskUtc).TotalSeconds < WatchMinAskSeconds)
+            {
+                Log.Net($"watch: changed (diff {diff:0.0}) but rate-limited");
+                return;
+            }
+            _lastWatchAskUtc = DateTime.UtcNow;
+            Log.Info($"watch: screen changed (diff {diff:0.0}, fg={fg}); asking Woob");
+            var answer = await CloudAskAsync(path, WatchPrompt);
+            if (!_watchEnabled)
+            {
+                Log.Info("watch: answer arrived after watch was turned off (suppressed)");
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(answer))
+            {
+                Log.Info("watch: no answer (send failed or busy; will retry next cycle)");
+                return;
+            }
+            var clean = answer.Trim();
+            if (clean.Trim('*', ' ', '.', '!', '\n', '\r').Equals("SILENT", StringComparison.OrdinalIgnoreCase))
+            {
+                Log.Info("watch: Woob saw nothing notable (SILENT suppressed)");
+                return;
+            }
+            Log.Info("watch: notable moment, showing Woob's take");
+            DisplayAnswer(clean, "Live watch — Ctrl+Shift+H minimizes, Ctrl+Shift+L stops watching.");
+        }
+        catch (Exception ex) { Log.Warn($"watch tick failed: {ex.Message}"); }
+        finally
+        {
+            _watchInFlight = false;
+            if (path is not null)
+            {
+                try { File.Delete(path); } catch { /* probe frame cleanup best-effort */ }
+            }
+        }
+    }
+
+    /// <summary>Show an answer in the card: WOOB label (XAML) + response body only.</summary>
+    private void DisplayAnswer(string clean, string status)
+    {
+        Card.Visibility = Visibility.Visible;
+        CardTitle.Visibility = Visibility.Collapsed;
+        CardBody.Text = clean.Length > 1500 ? clean[..1500] + "…" : clean;
+        CardStatus.Text = status;
+        PositionBottomRight();
+    }
+
     private void OnClosed(object? sender, EventArgs e)
     {
+        StopWatch();
         UnregisterHotkeys();
         if (_masterHotkeyRegistered && _hwnd != IntPtr.Zero)
             UnregisterHotKey(_hwnd, HotkeyCompanionToggle);
@@ -237,6 +385,9 @@ public partial class OverlayWindow : Window
             case HotkeyCompanionToggle:
                 CompanionToggleRequested?.Invoke();
                 break;
+            case HotkeyWatchToggle:
+                WatchToggleRequested?.Invoke();
+                break;
         }
         return IntPtr.Zero;
     }
@@ -315,11 +466,8 @@ public partial class OverlayWindow : Window
                         // Just the WOOB label (in XAML) then the actual response —
                         // no heading repeating the first sentence.
                         var clean = answer.Trim();
-                        CardTitle.Visibility = Visibility.Collapsed;
-                        CardBody.Text = clean.Length > 1500 ? clean[..1500] + "…" : clean;
-                        CardStatus.Text = "Answered by Woob in Muse chat too.";
+                        DisplayAnswer(clean, "Answered by Woob in Muse chat too.");
                         Log.Info($"Woob overlay answer received ({clean.Length} chars)");
-                        PositionBottomRight();
                         return;
                     }
                     Log.Warn("Woob overlay cloud ask returned no answer; falling back to stub");
@@ -345,7 +493,7 @@ public partial class OverlayWindow : Window
         }
         finally
         {
-            CaptureDot.Visibility = Visibility.Collapsed;
+            CaptureDot.Visibility = _watchEnabled ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 }

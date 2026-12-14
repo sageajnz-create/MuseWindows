@@ -30,6 +30,22 @@ public partial class MainWindow : Window
     /// <summary>Woob companion overlay window (set by App at startup).</summary>
     public Overlay.OverlayWindow? CompanionOverlay { get; set; }
     private System.Windows.Forms.ToolStripMenuItem? _companionMenuItem;
+    private System.Windows.Forms.ToolStripMenuItem? _watchMenuItem;
+
+    /// <summary>Watch mode on/off (tray menu + Ctrl+Shift+L): persists the
+    /// setting and starts/stops the overlay's live loop.</summary>
+    public void SetCompanionWatchEnabled(bool enabled)
+    {
+        Options.SetCompanionWatchEnabled(enabled);
+        if (Options.CompanionEnabled) CompanionOverlay?.SetWatchEnabled(enabled);
+        else CompanionOverlay?.SetWatchEnabled(false);
+        if (_watchMenuItem is not null)
+        {
+            _watchMenuItem.Checked = enabled;
+            _watchMenuItem.Text = enabled ? "Woob watch mode: On" : "Woob watch mode: Off";
+        }
+        Log.Info($"Woob watch mode {(enabled ? "on" : "off")} (persisted)");
+    }
 
     /// <summary>Companion on/off (tray menu + Ctrl+Shift+W): persists the
     /// setting, shows/hides the overlay, syncs the tray checkmark.</summary>
@@ -135,7 +151,12 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(Options.UserDataDir);
-            var env = await CoreWebView2Environment.CreateAsync(null, Options.UserDataDir);
+            // Keep the page's JS/timers/transport alive while MusePort is occluded
+            // behind an exclusive-fullscreen game (Woob Ask/watch sends otherwise
+            // stall and fail with send_failed).
+            var envOptions = new CoreWebView2EnvironmentOptions(
+                "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion");
+            var env = await CoreWebView2Environment.CreateAsync(null, Options.UserDataDir, envOptions);
             await WebView.EnsureCoreWebView2Async(env);
             var core = WebView.CoreWebView2;
 
@@ -1046,7 +1067,14 @@ public partial class MainWindow : Window
                 Checked = Options.CompanionEnabled,
             };
             menu.Items.Add(_companionMenuItem);
-            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("(or press Ctrl+Shift+W)") { Enabled = false });
+            _watchMenuItem = new System.Windows.Forms.ToolStripMenuItem(
+                Options.CompanionWatchEnabled ? "Woob watch mode: On" : "Woob watch mode: Off",
+                null, (_, _) => SetCompanionWatchEnabled(!Options.CompanionWatchEnabled))
+            {
+                Checked = Options.CompanionWatchEnabled,
+            };
+            menu.Items.Add(_watchMenuItem);
+            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("(hotkeys: Ctrl+Shift+W companion, Ctrl+Shift+L watch)") { Enabled = false });
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Quit", null, (_, _) =>
             {

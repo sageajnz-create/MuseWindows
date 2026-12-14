@@ -1,8 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace MusePort.Overlay;
 
@@ -44,6 +46,59 @@ public static class CaptureService
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "MusePort", "captures");
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    /// <summary>"ProcessName|WindowTitle" of the foreground window (watch-mode gating).</summary>
+    public static string ForegroundInfo()
+    {
+        var hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero) return "|";
+        var sb = new StringBuilder(512);
+        GetWindowText(hwnd, sb, sb.Capacity);
+        var process = "";
+        try
+        {
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid != 0) process = Process.GetProcessById((int)pid).ProcessName;
+        }
+        catch { /* best effort */ }
+        return $"{process}|{sb}";
+    }
+
+    /// <summary>32x18 grayscale signature of a saved capture, for cheap change detection.</summary>
+    public static byte[]? FrameSignature(string path)
+    {
+        try
+        {
+            using var bmp = new Bitmap(path);
+            using var small = new Bitmap(32, 18, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(small))
+                g.DrawImage(bmp, 0, 0, 32, 18);
+            var bytes = new byte[32 * 18];
+            for (var y = 0; y < small.Height; y++)
+            for (var x = 0; x < small.Width; x++)
+            {
+                var p = small.GetPixel(x, y);
+                bytes[y * 32 + x] = (byte)(0.299 * p.R + 0.587 * p.G + 0.114 * p.B);
+            }
+            return bytes;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Mean absolute per-pixel difference (0-255) between two signatures.</summary>
+    public static double MeanAbsDiff(byte[] a, byte[] b)
+    {
+        if (a.Length != b.Length) return 999;
+        long sum = 0;
+        for (var i = 0; i < a.Length; i++) sum += Math.Abs(a[i] - b[i]);
+        return (double)sum / a.Length;
+    }
 
     /// <summary>Capture the foreground window. Returns saved PNG path, or null.</summary>
     public static string? CaptureForegroundWindow()

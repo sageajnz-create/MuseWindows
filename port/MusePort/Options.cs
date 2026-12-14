@@ -37,27 +37,47 @@ public static class Options
     private static readonly string CompanionSettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusePort", "companion.json");
 
-    /// <summary>Set companion on/off and persist it for future launches.</summary>
-    public static void SetCompanionEnabled(bool enabled)
+    /// <summary>Watch mode (live companion loop) on/off; opt-in, default off.
+    /// Resolved like CompanionEnabled: CLI --watch/--no-watch > companion.json > off.</summary>
+    public static bool CompanionWatchEnabled { get; private set; }
+    private static bool? _watchFlag;
+
+    private static void WriteCompanionSettings()
     {
-        CompanionEnabled = enabled;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(CompanionSettingsPath)!);
-            File.WriteAllText(CompanionSettingsPath, JsonSerializer.Serialize(new { enabled }));
+            File.WriteAllText(CompanionSettingsPath,
+                JsonSerializer.Serialize(new { enabled = CompanionEnabled, watch = CompanionWatchEnabled }));
         }
         catch (Exception ex) { Log.Warn($"companion setting save failed: {ex.Message}"); }
     }
 
-    private static bool LoadCompanionEnabledFromDisk()
+    /// <summary>Set companion on/off and persist it for future launches.</summary>
+    public static void SetCompanionEnabled(bool enabled)
+    {
+        CompanionEnabled = enabled;
+        WriteCompanionSettings();
+    }
+
+    /// <summary>Set watch mode on/off and persist it for future launches.</summary>
+    public static void SetCompanionWatchEnabled(bool enabled)
+    {
+        CompanionWatchEnabled = enabled;
+        WriteCompanionSettings();
+    }
+
+    private static (bool Enabled, bool Watch) LoadCompanionSettingsFromDisk()
     {
         try
         {
-            if (!File.Exists(CompanionSettingsPath)) return true;
+            if (!File.Exists(CompanionSettingsPath)) return (true, false);
             using var doc = JsonDocument.Parse(File.ReadAllText(CompanionSettingsPath));
-            return !doc.RootElement.TryGetProperty("enabled", out var e) || e.ValueKind != JsonValueKind.False;
+            var enabled = !doc.RootElement.TryGetProperty("enabled", out var e) || e.ValueKind != JsonValueKind.False;
+            var watch = doc.RootElement.TryGetProperty("watch", out var w) && w.ValueKind == JsonValueKind.True;
+            return (enabled, watch);
         }
-        catch { return true; }
+        catch { return (true, false); }
     }
 
     public static void Parse(string[] args)
@@ -83,12 +103,16 @@ public static class Options
             else if (a.StartsWith("--overlay-side-chat=")) OverlaySideChatTitle = a["--overlay-side-chat=".Length..];
             else if (a == "--companion-off") _companionFlag = false;
             else if (a == "--companion-on") _companionFlag = true;
+            else if (a == "--watch") _watchFlag = true;
+            else if (a == "--no-watch") _watchFlag = false;
             else if (a.StartsWith("--grant-folder=")) GrantFolderPath = a["--grant-folder=".Length..];
             else if (a.StartsWith("--grant-mode=")) GrantMode = a["--grant-mode=".Length..].ToLowerInvariant();
             else if (a.StartsWith("--check-access=")) CheckAccessPath = a["--check-access=".Length..];
             else if (a.StartsWith("--user-data=")) UserDataDir = a["--user-data=".Length..];
         }
-        CompanionEnabled = _companionFlag ?? LoadCompanionEnabledFromDisk();
+        var persisted = LoadCompanionSettingsFromDisk();
+        CompanionEnabled = _companionFlag ?? persisted.Enabled;
+        CompanionWatchEnabled = _watchFlag ?? persisted.Watch;
         WebRoot ??= FindWebRoot();
     }
 
