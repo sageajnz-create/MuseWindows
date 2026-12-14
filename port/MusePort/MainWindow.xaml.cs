@@ -125,6 +125,15 @@ public partial class MainWindow : Window
             InitTray();
             EnsureExplorerMenu();
 
+            if (Options.TestOpenLink is { } testUrl)
+            {
+                OpenExternal(testUrl);
+                Log.Info($"test-open-link done: {testUrl}");
+                await Task.Delay(1500);
+                System.Windows.Application.Current.Shutdown();
+                return;
+            }
+
             if (Options.TestTrayCycle)
             {
                 _ = RunTrayCycleTestAsync();
@@ -271,11 +280,31 @@ public partial class MainWindow : Window
         System.Windows.Application.Current.Shutdown();
     }
 
+    private static readonly HashSet<string> InternalHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "agent.meta.ai", "muse.ai", "www.muse.ai", "hatch.meta.ai",
+    };
+
     private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
     {
+        var uriStr = e.Uri ?? "";
+        // Let WebView2 handle in-app schemes itself (spaces frames, previews, downloads-internal).
+        if (uriStr.StartsWith("blob:", StringComparison.OrdinalIgnoreCase)
+            || uriStr.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            || uriStr.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
+            return;
+
         e.Handled = true;
-        Log.Info($"NewWindowRequested (handled) -> {e.Uri}");
-        if (Options.OpenLinksExternal) OpenExternal(e.Uri);
+        if (Uri.TryCreate(uriStr, UriKind.Absolute, out var uri) && InternalHosts.Contains(uri.Host))
+        {
+            // Internal Muse link: keep it in this window (mapped onto the local origin).
+            var local = $"https://agent.meta.ai{uri.PathAndQuery}";
+            Log.Info($"NewWindowRequested internal -> in-app {uriStr}");
+            WebView.CoreWebView2?.Navigate(local);
+            return;
+        }
+        Log.Info($"NewWindowRequested external -> default browser: {uriStr}");
+        OpenExternal(uriStr);
     }
 
     private static void OpenExternal(string? url)
@@ -374,7 +403,9 @@ public partial class MainWindow : Window
 
         if (action == "openLink")
         {
-            if (payload.TryGetProperty("url", out var u) && Options.OpenLinksExternal) OpenExternal(u.GetString());
+            var url = payload.TryGetProperty("url", out var u) ? u.GetString() : null;
+            Log.Info($"openLink -> default browser: {url}");
+            OpenExternal(url);
             return;
         }
 

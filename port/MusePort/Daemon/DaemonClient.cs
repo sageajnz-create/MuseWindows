@@ -303,6 +303,9 @@ public static class DaemonClient
                     ["metadata"] = new Dictionary<string, string>
                     {
                         ["display_name"] = Environment.MachineName,
+                        ["name"] = Environment.MachineName,
+                        ["device_name"] = Environment.MachineName,
+                        ["hostname"] = Environment.MachineName,
                         ["platform"] = "windows",
                         ["client"] = "muse-windows-port",
                     },
