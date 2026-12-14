@@ -14,6 +14,9 @@ public static class DaemonClient
     /// <summary>Chat/subscription events from the daemon connection (delta.*, message.*, …).</summary>
     public static event Action<JsonElement>? ChatEventReceived;
 
+    /// <summary>Raised after each successful node registration (gateway reachable again).</summary>
+    public static event Action? GatewayRecovered;
+
     private static Func<string, Task>? _subscribeSessionHook;
 
     /// <summary>Subscribes the live daemon connection to another chat session
@@ -362,6 +365,7 @@ public static class DaemonClient
                 catch { /* keep client node_id */ }
 
                 Log.Info($"daemon registered node_id={serverNodeId}; heartbeat loop running");
+                try { GatewayRecovered?.Invoke(); } catch (Exception ex) { Log.Warn($"gateway-recovered handler failed: {ex.Message}"); }
                 backoff = 5;
                 var firstHeartbeat = true;
                 var missedHeartbeats = 0;

@@ -32,6 +32,29 @@ public partial class MainWindow : Window
         Closing += OnWindowClosing;
         StateChanged += OnWindowStateChanged;
         System.Windows.Application.Current.SessionEnding += (_, _) => _exitRequested = true;
+        Daemon.DaemonClient.GatewayRecovered += OnGatewayRecovered;
+    }
+
+    /// <summary>Daemon reconnected to the gateway: push a fresh token into the
+    /// embed store and nudge the chat connection to redial (it may have
+    /// exhausted its own automatic retries while the gateway was down).</summary>
+    private async void OnGatewayRecovered()
+    {
+        try
+        {
+            var core = WebView.CoreWebView2;
+            if (core is null || !_initSent) return;
+            _creds = await SessionBootstrap.GetRefreshedCredentialsAsync(core) ?? _creds;
+            if (_creds?.VmAuthToken is not null)
+            {
+                var expJson = _creds.AuthTokenExpiresAtMs?.ToString() ?? "null";
+                await core.ExecuteScriptAsync(
+                    $"window.endoHatch?.updateToken({JsonSerializer.Serialize(_creds.VmAuthToken)}, {expJson}, {JsonSerializer.Serialize(_creds.NoiseNotaryToken)})");
+            }
+            var res = await core.ExecuteScriptAsync("window.endoHatch?.ensureLiveConnection?.()");
+            Log.Info($"gateway recovered: nudged chat redial -> {res}");
+        }
+        catch (Exception ex) { Log.Warn($"gateway-recovered nudge failed: {ex.Message}"); }
     }
 
     private void OnWindowStateChanged(object? sender, EventArgs e)
