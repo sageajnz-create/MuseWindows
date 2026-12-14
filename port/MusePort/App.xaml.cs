@@ -27,6 +27,7 @@ public partial class App : System.Windows.Application
         var window = new MainWindow();
         MainWindow = window;
         window.Show();
+        new Overlay.OverlayWindow().Show();
     }
 
     private static void ApplyGrantFolderRequest(string path, string mode)

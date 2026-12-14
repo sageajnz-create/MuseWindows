@@ -1,0 +1,80 @@
+<Window x:Class="MusePort.Overlay.OverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Woob Overlay"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Width="360" Height="300">
+    <!-- Woob gaming overlay MVP step 1-2.
+         Transparent, always-on-top, bottom-right. Click-through is toggled
+         from code-behind via WS_EX_TRANSPARENT (Ctrl+Shift+T).
+         Avatar is drawn WPF shapes only, no external assets. -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Answer card -->
+        <Border x:Name="Card" Grid.Row="0" Margin="8,8,8,4" Padding="12"
+                CornerRadius="14" Background="#E60E1A2B"
+                BorderBrush="#E3B341" BorderThickness="1.5"
+                Visibility="Collapsed">
+            <StackPanel>
+                <TextBlock Text="WOOB" Foreground="#E3B341" FontSize="11"
+                           FontWeight="Bold" Margin="0,0,0,4"/>
+                <TextBlock x:Name="CardTitle" Text="Ask me about this screen"
+                           Foreground="#F4EAD8" FontSize="15" FontWeight="SemiBold"
+                           TextWrapping="Wrap"/>
+                <TextBlock x:Name="CardBody" Margin="0,6,0,0"
+                           Text="Ctrl+Shift+A captures the game window only."
+                           Foreground="#D8E2EE" FontSize="13" TextWrapping="Wrap"/>
+                <TextBlock x:Name="CardStatus" Margin="0,8,0,0"
+                           Text="Cloud route: stub, next step"
+                           Foreground="#7FE3C3" FontSize="11" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Avatar row, bottom-right -->
+        <Grid Grid.Row="1" Margin="0,0,10,8">
+            <Canvas x:Name="AvatarCanvas" Width="72" Height="72"
+                    HorizontalAlignment="Right" Cursor="Hand"
+                    MouseLeftButtonUp="Avatar_Click"
+                    ToolTip="Woob: click for card, Ctrl+Shift+A ask, Ctrl+Shift+T click-through">
+                <!-- bob animation applied to this group in code-behind -->
+                <Canvas x:Name="AvatarBody" Width="72" Height="72">
+                    <!-- hood -->
+                    <Ellipse Canvas.Left="8" Canvas.Top="6" Width="56" Height="56"
+                             Fill="#16283F" Stroke="#E3B341" StrokeThickness="2"/>
+                    <!-- face -->
+                    <Ellipse Canvas.Left="18" Canvas.Top="20" Width="36" Height="30"
+                             Fill="#F4EAD8"/>
+                    <!-- headband -->
+                    <Rectangle Canvas.Left="14" Canvas.Top="16" Width="44" Height="9"
+                               RadiusX="4" RadiusY="4" Fill="#FF6B57"/>
+                    <Ellipse Canvas.Left="32" Canvas.Top="17" Width="8" Height="7"
+                             Fill="#E3B341"/>
+                    <!-- eyes, blink animated in code-behind -->
+                    <Ellipse x:Name="EyeLeft" Canvas.Left="27" Canvas.Top="33"
+                             Width="5" Height="7" Fill="#141B26"/>
+                    <Ellipse x:Name="EyeRight" Canvas.Left="40" Canvas.Top="33"
+                             Width="5" Height="7" Fill="#141B26"/>
+                    <!-- mask -->
+                    <Rectangle Canvas.Left="20" Canvas.Top="42" Width="32" Height="10"
+                               RadiusX="5" RadiusY="5" Fill="#0E1A2B"/>
+                    <!-- scarf tails -->
+                    <Path Data="M14,52 Q4,62 10,70 L18,60 Z" Fill="#7FE3C3"/>
+                    <Path Data="M58,52 Q68,62 62,70 L54,60 Z" Fill="#7FE3C3"/>
+                </Canvas>
+                <!-- watch/capture indicator dot -->
+                <Ellipse x:Name="CaptureDot" Canvas.Left="58" Canvas.Top="2"
+                         Width="10" Height="10" Fill="#FF3B30"
+                         Visibility="Collapsed"/>
+            </Canvas>
+        </Grid>
+    </Grid>
+</Window>

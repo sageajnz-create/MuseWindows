@@ -1,0 +1,218 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media.Animation;
+
+namespace MusePort.Overlay;
+
+/// <summary>
+/// Woob gaming overlay MVP steps 1-2.
+///
+/// Transparent, always-on-top, bottom-right. Small animated avatar,
+/// answer card, click-through toggle, Ask hotkey capturing the
+/// foreground game window only.
+///
+/// Guardrails: pixels only. No DLL injection, no game memory reading,
+/// no input automation into games. Captures save locally; the cloud
+/// route (screenshot + question to Woob, answer back to card) is a
+/// clearly marked stub for the next step. Grants and credential
+/// protections are untouched by this window.
+/// </summary>
+public partial class OverlayWindow : Window
+{
+    // Hotkeys (global, RegisterHotKey):
+    //   Ctrl+Shift+O  show / hide overlay
+    //   Ctrl+Shift+A  Ask: capture foreground window, show card
+    //   Ctrl+Shift+T  toggle click-through
+    private const int HotkeyShowHide = 0xB001;
+    private const int HotkeyAsk = 0xB002;
+    private const int HotkeyClickThrough = 0xB003;
+
+    private const uint ModControl = 0x0002;
+    private const uint ModShift = 0x0004;
+    private const uint VkO = 0x4F;
+    private const uint VkA = 0x41;
+    private const uint VkT = 0x54;
+
+    private const int GwlExStyle = -20;
+    private const int WsExTransparent = 0x00000020;
+    private const int WsExLayered = 0x00080000;
+    private const int WmHotkey = 0x0312;
+
+    [DllImport("user32.dll")]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    private bool _clickThrough;
+    private HwndSource? _source;
+
+    public OverlayWindow()
+    {
+        InitializeComponent();
+        Loaded += OnLoaded;
+        Closed += OnClosed;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        PositionBottomRight();
+        StartAvatarAnimation();
+
+        var helper = new WindowInteropHelper(this);
+        _source = HwndSource.FromHwnd(helper.Handle);
+        _source?.AddHook(WndProc);
+
+        RegisterHotKey(helper.Handle, HotkeyShowHide, ModControl | ModShift, VkO);
+        RegisterHotKey(helper.Handle, HotkeyAsk, ModControl | ModShift, VkA);
+        RegisterHotKey(helper.Handle, HotkeyClickThrough, ModControl | ModShift, VkT);
+
+        Log.Info("Woob overlay loaded (Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+T click-through)");
+    }
+
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        UnregisterHotKey(handle, HotkeyShowHide);
+        UnregisterHotKey(handle, HotkeyAsk);
+        UnregisterHotKey(handle, HotkeyClickThrough);
+        _source?.RemoveHook(WndProc);
+    }
+
+    private void PositionBottomRight()
+    {
+        var area = SystemParameters.WorkArea;
+        Left = area.Right - Width - 12;
+        Top = area.Bottom - Height - 12;
+    }
+
+    private void StartAvatarAnimation()
+    {
+        // Gentle bob.
+        var bob = new DoubleAnimation
+        {
+            From = 0,
+            To = -4,
+            Duration = TimeSpan.FromMilliseconds(1400),
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+        };
+        AvatarBody.BeginAnimation(System.Windows.Controls.Canvas.TopProperty, bob);
+
+        // Blink every few seconds.
+        var blink = new DoubleAnimationUsingKeyFrames
+        {
+            Duration = TimeSpan.FromMilliseconds(4200),
+            RepeatBehavior = RepeatBehavior.Forever,
+        };
+        blink.KeyFrames.Add(new DiscreteDoubleKeyFrame(7, KeyTime.FromPercent(0)));
+        blink.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, KeyTime.FromPercent(0.92)));
+        blink.KeyFrames.Add(new DiscreteDoubleKeyFrame(7, KeyTime.FromPercent(1)));
+        EyeLeft.BeginAnimation(HeightProperty, blink);
+        EyeRight.BeginAnimation(HeightProperty, blink.Clone());
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != WmHotkey) return IntPtr.Zero;
+
+        handled = true;
+        switch (wParam.ToInt32())
+        {
+            case HotkeyShowHide:
+                if (IsVisible) Hide();
+                else { Show(); PositionBottomRight(); }
+                break;
+            case HotkeyAsk:
+                _ = AskAsync();
+                break;
+            case HotkeyClickThrough:
+                ToggleClickThrough();
+                break;
+        }
+        return IntPtr.Zero;
+    }
+
+    private void ToggleClickThrough()
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        var style = GetWindowLong(handle, GwlExStyle);
+        _clickThrough = !_clickThrough;
+        style = _clickThrough
+            ? style | WsExTransparent | WsExLayered
+            : style & ~WsExTransparent;
+        SetWindowLong(handle, GwlExStyle, style);
+        CardStatus.Text = _clickThrough
+            ? "Click-through on. Ctrl+Shift+T to interact again."
+            : "Click-through off.";
+        Log.Info($"Woob overlay click-through: {_clickThrough}");
+    }
+
+    private void Avatar_Click(object sender, MouseButtonEventArgs e)
+    {
+        Card.Visibility = Card.Visibility == Visibility.Visible
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    /// <summary>
+    /// Ask mode: capture the foreground window only, save locally,
+    /// show the card with a stub answer.
+    ///
+    /// NEXT STEP (cloud route): send the saved capture plus Sage's
+    /// question to Woob in Muse chat via the existing Daemon path,
+    /// then render the returned answer into CardBody and speak a
+    /// short callout. Local Ollama route is the fallback picker.
+    /// </summary>
+    private async Task AskAsync()
+    {
+        if (!IsVisible) Show();
+        Card.Visibility = Visibility.Visible;
+        CaptureDot.Visibility = Visibility.Visible;
+        CardTitle.Text = "Looking at your screen...";
+        CardBody.Text = "Capturing the game window only.";
+        CardStatus.Text = "Capture stays local unless you pick the cloud route.";
+
+        try
+        {
+            var path = await Task.Run(CaptureService.CaptureForegroundWindow);
+            if (path is null)
+            {
+                CardTitle.Text = "No capture";
+                CardBody.Text = "Foreground window could not be captured. Borderless windowed works best.";
+                CardStatus.Text = "Nothing saved, nothing sent.";
+                return;
+            }
+
+            CardTitle.Text = "Got it";
+            CardBody.Text = $"Saved {Path.GetFileName(path)} locally. " +
+                            "Cloud answer path is stubbed for the next step: " +
+                            "screenshot plus question to Woob, answer lands here.";
+            CardStatus.Text = "Stub answer. Cloud route integration next.";
+            Log.Info($"Woob overlay capture saved: {path}");
+        }
+        catch (Exception ex)
+        {
+            CardTitle.Text = "Capture failed";
+            CardBody.Text = ex.Message;
+            CardStatus.Text = "Nothing sent.";
+            Log.Warn($"Woob overlay capture failed: {ex.Message}");
+        }
+        finally
+        {
+            CaptureDot.Visibility = Visibility.Collapsed;
+        }
+    }
+}
