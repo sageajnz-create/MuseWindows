@@ -252,7 +252,7 @@ public partial class OverlayWindow : Window
                 try
                 {
                     var answer = await CloudAskAsync(path,
-                        "Describe what's happening in this game screenshot and what I should do next. Be brief (max 80 words).");
+                        "Describe what's happening in this game screenshot, tell me what to do next, and roast my choices a bit. Be brief (max 80 words).");
                     if (!string.IsNullOrWhiteSpace(answer))
                     {
                         var clean = answer.Trim();

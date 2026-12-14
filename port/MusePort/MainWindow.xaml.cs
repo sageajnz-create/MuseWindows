@@ -580,6 +580,11 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Standing style for Woob companion replies: casual, funny, playful roasts.</summary>
+    private const string WoobStylePrefix =
+        "Reply as Woob, my gaming companion: keep it casual and funny, drop the formal/AI voice, " +
+        "and playfully roast my choices (build, gear, positioning, \"one more pull\" decisions) — jokes only, never mean. ";
+
     /// <summary>
     /// Cloud Ask route for the Woob overlay: sends a capture to Muse chat via
     /// endoHatch.send (JS uploads it through our endoRupload bridge), then
@@ -688,7 +693,8 @@ public partial class MainWindow : Window
             var optionsJson = targetSessionId is null
                 ? "undefined"
                 : JsonSerializer.Serialize(new { preConnectFallback = new { threadId = targetSessionId } });
-            var script = $"(()=>{{try{{window.endoHatch.send({JsonSerializer.Serialize(question)}, {JsonSerializer.Serialize(attach)}, {JsonSerializer.Serialize(sendId)}, undefined, {optionsJson}); return 'sent';}}catch(e){{return 'err:'+e.message}}}})()";
+            var styledQuestion = WoobStylePrefix + question;
+            var script = $"(()=>{{try{{window.endoHatch.send({JsonSerializer.Serialize(styledQuestion)}, {JsonSerializer.Serialize(attach)}, {JsonSerializer.Serialize(sendId)}, undefined, {optionsJson}); return 'sent';}}catch(e){{return 'err:'+e.message}}}})()";
             var sendRes = await core.ExecuteScriptAsync(script);
             Log.Info($"AskWoob send -> {sendRes}");
 
