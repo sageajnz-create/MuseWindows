@@ -68,6 +68,9 @@ public partial class OverlayWindow : Window
         InitializeComponent();
         Loaded += OnLoaded;
         Closed += OnClosed;
+        // Keep the bottom-right corner anchored as the card grows/shrinks
+        // (SizeToContent otherwise grows downward and pushes the avatar off-screen).
+        SizeChanged += (_, _) => PositionBottomRight();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
