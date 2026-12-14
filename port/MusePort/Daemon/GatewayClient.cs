@@ -303,7 +303,9 @@ public sealed class GatewayClient : IDisposable
                         {
                             var mid = root.TryGetProperty("payload", out var pl) && pl.ValueKind == System.Text.Json.JsonValueKind.Object
                                 && pl.TryGetProperty("message_id", out var mv) ? mv.GetString() : null;
-                            Log.Net($"chat event {evName} message_id={mid}");
+                            var sess = root.TryGetProperty("payload", out var pl2) && pl2.ValueKind == System.Text.Json.JsonValueKind.Object
+                                && pl2.TryGetProperty("session_id", out var sv) ? sv.GetString() : null;
+                            Log.Net($"chat event {evName} message_id={mid} session_id={sess}");
                         }
                         try { ChatEvent?.Invoke(root.Clone()); } catch (Exception ex) { Log.Warn($"chat event handler failed: {ex.Message}"); }
                     }

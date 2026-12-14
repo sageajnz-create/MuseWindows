@@ -13,6 +13,15 @@ public static class DaemonClient
 {
     /// <summary>Chat/subscription events from the daemon connection (delta.*, message.*, …).</summary>
     public static event Action<JsonElement>? ChatEventReceived;
+
+    private static Func<string, Task>? _subscribeSessionHook;
+
+    /// <summary>Subscribes the live daemon connection to another chat session
+    /// (so its events/replies arrive on this connection). No-op when disconnected.</summary>
+    public static async Task SubscribeSessionAsync(string sessionId)
+    {
+        if (_subscribeSessionHook is { } hook) await hook(sessionId);
+    }
     public static string BuildGatewayUrl(VmCredentials creds, string requestId)
     {
         // Mirrors tbt(): wss://hatch.metaaivm.com/v1/noise?vm_id&auth_token&notary_token&app_id&app_version&request_id
@@ -217,6 +226,25 @@ public static class DaemonClient
 
             using var client = new GatewayClient();
             client.ChatEvent = root => ChatEventReceived?.Invoke(root);
+            _subscribeSessionHook = async sid =>
+            {
+                foreach (var bodyStr in new[]
+                {
+                    JsonSerializer.Serialize(new Dictionary<string, object?> { ["session_id"] = sid }),
+                    JsonSerializer.Serialize(new Dictionary<string, object?> { ["kind"] = "thread", ["session_id"] = sid }),
+                })
+                {
+                    try
+                    {
+                        var resp = await client.RequestAsync(0, "POST", "/chat/subscribe", Encoding.UTF8.GetBytes(bodyStr),
+                            timeout: TimeSpan.FromSeconds(15), completeOnFirstResponse: true, eventStream: true);
+                        Log.Info($"daemon subscribe session {sid} -> {resp.Status} {Snippet(Encoding.UTF8.GetString(resp.Body))}");
+                        if (Encoding.UTF8.GetString(resp.Body).Contains("\"ok\":false")) continue;
+                        break;
+                    }
+                    catch (Exception ex) { Log.Warn($"daemon subscribe session failed: {ex.Message}"); }
+                }
+            };
             var serverNodeId = "";
             client.OnInvokeEvent = async invoke =>
             {
@@ -503,6 +531,76 @@ public static class DaemonClient
         };
         await SendInvokeResultAsync(client, invoke, serverNodeId, envelope);
         Log.Info($"files.upload complete: {path} -> media_id present(len={mediaId.Length})");
+    }
+
+    /// <summary>
+    /// Resolves a chat session id by title via a short-lived gateway
+    /// connection (sessions.list). Returns null when not found.
+    /// </summary>
+    public static async Task<string?> ResolveSessionIdByTitleAsync(
+        Func<Task<VmCredentials?>> credsProvider, string title, CancellationToken ct)
+    {
+        var creds = await credsProvider();
+        if (creds?.VmAuthToken is null) return null;
+        using var client = new GatewayClient();
+        try
+        {
+            await client.ConnectAsync(BuildGatewayUrl(creds, Guid.NewGuid().ToString()));
+            await RegisterCapabilitiesAsync(client);
+            try
+            {
+                await client.RequestAsync(0, "POST", "/chat/subscribe", Encoding.UTF8.GetBytes("{}"),
+                    timeout: TimeSpan.FromSeconds(15), completeOnFirstResponse: true, eventStream: true);
+            }
+            catch (Exception ex) { Log.Warn($"resolve-session subscribe: {ex.Message}"); }
+
+            var resp = await client.RequestAsync(0, "GET", "/api/session/list", Array.Empty<byte>(), timeout: TimeSpan.FromSeconds(20));
+            if (resp.Status != 200)
+            {
+                Log.Warn($"sessions.list -> {resp.Status} {Snippet(Encoding.UTF8.GetString(resp.Body))}");
+                return null;
+            }
+            using var doc = JsonDocument.Parse(resp.Body);
+            var found = FindSessionIdByTitle(doc.RootElement, title);
+            Log.Info($"sessions.list: title '{title}' found={found is not null}");
+            return found;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"resolve session by title failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static string? FindSessionIdByTitle(JsonElement e, string title)
+    {
+        if (e.ValueKind == JsonValueKind.Object)
+        {
+            string? titleVal = null, idVal = null;
+            foreach (var p in e.EnumerateObject())
+            {
+                if (p.Value.ValueKind != JsonValueKind.String) continue;
+                if (p.Name is "title" or "name" or "display_name") titleVal = p.Value.GetString();
+                if (p.Name is "session_id" or "sessionId" or "id") idVal ??= p.Value.GetString();
+            }
+            if (idVal is not null && titleVal is not null
+                && titleVal.Trim().Equals(title.Trim(), StringComparison.OrdinalIgnoreCase))
+                return idVal;
+            foreach (var p in e.EnumerateObject())
+            {
+                var hit = FindSessionIdByTitle(p.Value, title);
+                if (hit is not null) return hit;
+            }
+        }
+        else if (e.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in e.EnumerateArray())
+            {
+                var hit = FindSessionIdByTitle(item, title);
+                if (hit is not null) return hit;
+            }
+        }
+        return null;
     }
 
     private static async Task RegisterCapabilitiesAsync(GatewayClient client)

@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, TaskCompletionSource<string?>> _sendResultWaiters = new();
     private readonly object _sendResultGate = new();
     private readonly SemaphoreSlim _askLock = new(1, 1);
+    private string? _sideSessionId;
 
     public MainWindow()
     {
@@ -538,6 +539,7 @@ public partial class MainWindow : Window
         TaskCompletionSource<string>? replyTcs = null;
         string? ourMessageId = null;
         string? assistantId = null;
+        string? targetSessionId = null;
         var accum = new System.Text.StringBuilder();
 
         void OnChatEvent(JsonElement root)
@@ -553,6 +555,9 @@ public partial class MainWindow : Window
                     payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("metadata", out var md)
                     && md.ValueKind == JsonValueKind.Object && md.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String
                         ? v.GetString() : null;
+
+                // When routing to a side chat, ignore events from other sessions.
+                if (targetSessionId is not null && PS("session_id") is { } sessId && sessId != targetSessionId) return;
 
                 if (ev == "delta.message_start")
                 {
@@ -599,6 +604,19 @@ public partial class MainWindow : Window
             replyTcs = new TaskCompletionSource<string>();
             Daemon.DaemonClient.ChatEventReceived += OnChatEvent;
 
+            // Route to the dedicated side chat when resolvable (cached after first hit).
+            if (_sideSessionId is null)
+            {
+                _sideSessionId = await Daemon.DaemonClient.ResolveSessionIdByTitleAsync(
+                    async () => await SessionBootstrap.GetRefreshedCredentialsAsync(core),
+                    Options.OverlaySideChatTitle, CancellationToken.None);
+                if (_sideSessionId is not null)
+                    Log.Info($"AskWoob: routing to side chat '{Options.OverlaySideChatTitle}'");
+            }
+            targetSessionId = _sideSessionId;
+            if (targetSessionId is not null)
+                await Daemon.DaemonClient.SubscribeSessionAsync(targetSessionId);
+
             var attach = new[]
             {
                 new Dictionary<string, object?>
@@ -609,7 +627,10 @@ public partial class MainWindow : Window
                     ["category"] = "image",
                 },
             };
-            var script = $"(()=>{{try{{window.endoHatch.send({JsonSerializer.Serialize(question)}, {JsonSerializer.Serialize(attach)}, {JsonSerializer.Serialize(sendId)}); return 'sent';}}catch(e){{return 'err:'+e.message}}}})()";
+            var optionsJson = targetSessionId is null
+                ? "undefined"
+                : JsonSerializer.Serialize(new { preConnectFallback = new { threadId = targetSessionId } });
+            var script = $"(()=>{{try{{window.endoHatch.send({JsonSerializer.Serialize(question)}, {JsonSerializer.Serialize(attach)}, {JsonSerializer.Serialize(sendId)}, undefined, {optionsJson}); return 'sent';}}catch(e){{return 'err:'+e.message}}}})()";
             var sendRes = await core.ExecuteScriptAsync(script);
             Log.Info($"AskWoob send -> {sendRes}");
 

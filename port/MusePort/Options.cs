@@ -20,6 +20,7 @@ public static class Options
     public static bool TestTrayCycle { get; private set; }
     public static string? TestOpenLink { get; private set; }
     public static bool TestOverlayAsk { get; private set; }
+    public static string OverlaySideChatTitle { get; private set; } = "Woob PoE companion";
     public static string? GrantFolderPath { get; private set; }
     public static string GrantMode { get; private set; } = "read";
     public static string? CheckAccessPath { get; private set; }
@@ -45,6 +46,7 @@ public static class Options
             else if (a == "--test-tray-cycle") TestTrayCycle = true;
             else if (a.StartsWith("--test-open-link=")) TestOpenLink = a["--test-open-link=".Length..];
             else if (a == "--test-overlay-ask") TestOverlayAsk = true;
+            else if (a.StartsWith("--overlay-side-chat=")) OverlaySideChatTitle = a["--overlay-side-chat=".Length..];
             else if (a.StartsWith("--grant-folder=")) GrantFolderPath = a["--grant-folder=".Length..];
             else if (a.StartsWith("--grant-mode=")) GrantMode = a["--grant-mode=".Length..].ToLowerInvariant();
             else if (a.StartsWith("--check-access=")) CheckAccessPath = a["--check-access=".Length..];
