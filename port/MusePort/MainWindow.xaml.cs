@@ -541,6 +541,7 @@ public partial class MainWindow : Window
         string? assistantId = null;
         string? targetSessionId = null;
         var accum = new System.Text.StringBuilder();
+        long lastSeq = -1; // subscribe streams can double-deliver events; dedupe by seq
 
         void OnChatEvent(JsonElement root)
         {
@@ -572,9 +573,12 @@ public partial class MainWindow : Window
                 {
                     var mid = PS("message_id");
                     // First assistant text_append after our send defines the reply message.
-                    if (assistantId is null && mid is not null && mid != ourMessageId) assistantId = mid;
+                    if (assistantId is null && mid is not null && mid != ourMessageId) { assistantId = mid; lastSeq = -1; }
                     if (mid is not null && mid == assistantId)
                     {
+                        var seq = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("seq", out var sv) && sv.ValueKind == JsonValueKind.Number ? sv.GetInt64() : -1;
+                        if (seq >= 0 && seq <= lastSeq) return; // duplicate delivery on another subscribe stream
+                        if (seq >= 0) lastSeq = seq;
                         var t = PS("text");
                         if (t is not null) lock (accum) accum.Append(t);
                     }

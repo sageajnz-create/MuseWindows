@@ -73,6 +73,7 @@ public partial class OverlayWindow : Window
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         PositionBottomRight();
+        Dispatcher.BeginInvoke(new Action(PositionBottomRight)); // after first layout (SizeToContent)
         StartAvatarAnimation();
 
         var helper = new WindowInteropHelper(this);
@@ -98,8 +99,10 @@ public partial class OverlayWindow : Window
     private void PositionBottomRight()
     {
         var area = SystemParameters.WorkArea;
-        Left = area.Right - Width - 12;
-        Top = area.Bottom - Height - 12;
+        var w = ActualWidth > 0 ? ActualWidth : (double.IsNaN(Width) ? 360 : Width);
+        var h = ActualHeight > 0 ? ActualHeight : (double.IsNaN(Height) ? 90 : Height);
+        Left = area.Right - w - 12;
+        Top = area.Bottom - h - 12;
     }
 
     private void StartAvatarAnimation()
@@ -170,6 +173,7 @@ public partial class OverlayWindow : Window
         Card.Visibility = Card.Visibility == Visibility.Visible
             ? Visibility.Collapsed
             : Visibility.Visible;
+        Dispatcher.BeginInvoke(new Action(PositionBottomRight));
     }
 
     /// <summary>
@@ -211,15 +215,16 @@ public partial class OverlayWindow : Window
                 try
                 {
                     var answer = await CloudAskAsync(path,
-                        "Describe what's happening in this game screenshot and what I should do next. Be brief (max 40 words).");
+                        "Describe what's happening in this game screenshot and what I should do next. Be brief (max 80 words).");
                     if (!string.IsNullOrWhiteSpace(answer))
                     {
                         var clean = answer.Trim();
                         var firstSentence = clean.Split(new[] { ". ", ".\n" }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? clean;
-                        CardTitle.Text = firstSentence.Length > 120 ? firstSentence[..120] + "…" : firstSentence;
-                        CardBody.Text = clean.Length > 600 ? clean[..600] + "…" : clean;
+                        CardTitle.Text = firstSentence.Length > 200 ? firstSentence[..200] + "…" : firstSentence;
+                        CardBody.Text = clean.Length > 1500 ? clean[..1500] + "…" : clean;
                         CardStatus.Text = "Answered by Woob in Muse chat too.";
                         Log.Info($"Woob overlay answer received ({clean.Length} chars)");
+                        PositionBottomRight();
                         return;
                     }
                     Log.Warn("Woob overlay cloud ask returned no answer; falling back to stub");

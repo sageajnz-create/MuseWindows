@@ -8,7 +8,9 @@
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
-        Width="360" Height="300">
+        SizeToContent="Height"
+        MaxHeight="560"
+        Width="360">
     <!-- Woob gaming overlay MVP step 1-2.
          Transparent, always-on-top, bottom-right. Click-through is toggled
          from code-behind via WS_EX_TRANSPARENT (Ctrl+Shift+T).
@@ -30,9 +32,11 @@
                 <TextBlock x:Name="CardTitle" Text="Ask me about this screen"
                            Foreground="#F4EAD8" FontSize="15" FontWeight="SemiBold"
                            TextWrapping="Wrap"/>
-                <TextBlock x:Name="CardBody" Margin="0,6,0,0"
-                           Text="Ctrl+Shift+A captures the game window only."
-                           Foreground="#D8E2EE" FontSize="13" TextWrapping="Wrap"/>
+                <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+                    <TextBlock x:Name="CardBody"
+                               Text="Ctrl+Shift+A captures the game window only."
+                               Foreground="#D8E2EE" FontSize="13" TextWrapping="Wrap"/>
+                </ScrollViewer>
                 <TextBlock x:Name="CardStatus" Margin="0,8,0,0"
                            Text="Cloud route: stub, next step"
                            Foreground="#7FE3C3" FontSize="11" TextWrapping="Wrap"/>
