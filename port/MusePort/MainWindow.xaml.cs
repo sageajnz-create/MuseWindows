@@ -174,6 +174,12 @@ public partial class MainWindow : Window
                 // fall through: navigation/init proceed as normal
             }
 
+            if (Options.TestMediaShare)
+            {
+                _ = RunMediaShareTestAsync();
+                // fall through: navigation/init proceed as normal
+            }
+
             if (Options.Mode == "local")
             {
                 new LocalServer(Options.WebRoot!, Options.Proxy).Attach(core);
@@ -1026,6 +1032,61 @@ public partial class MainWindow : Window
             Log.Info($"overlay-ask answer: {answer ?? "(null)"}");
         }
         catch (Exception ex) { Log.Warn($"overlay-ask test failed: {ex.Message}"); }
+        System.Windows.Application.Current.Shutdown();
+    }
+
+    private async Task RunMediaShareTestAsync()
+    {
+        try
+        {
+            var waited = 0;
+            while (!_initSent && waited < 30000) { await Task.Delay(500); waited += 500; }
+            await Task.Delay(2000);
+            await WebView.CoreWebView2!.ExecuteScriptAsync("""
+                (() => {
+                  window.__museMediaShareTest = {status: 'pending'};
+                  (async () => {
+                    const lookupBody = JSON.stringify({sources: [{source_key: 'muse-port-diagnostic', variant: 'idle'}]});
+                    async function call(url, body, isAuth) {
+                      try {
+                        const r = await fetch(url, {
+                          method: 'POST',
+                          credentials: 'include',
+                          cache: 'no-store',
+                          headers: {'Content-Type': 'application/json'},
+                          body: body
+                        });
+                        const text = await r.text();
+                        if (isAuth) {
+                          try {
+                            const j = JSON.parse(text);
+                            return {status: r.status, outcome: j.outcome || null, tokenLen: typeof j.access_token === 'string' ? j.access_token.length : null, viewer: typeof j.viewer_id === 'string' ? 'present' : null, sessionBinding: typeof j.session_binding_id === 'string' ? 'present' : null, keys: Object.keys(j)};
+                          } catch (e) { return {status: r.status, body: text.slice(0, 200)}; }
+                        }
+                        return {status: r.status, body: text.slice(0, 300)};
+                      } catch (e) { return {error: String(e)}; }
+                    }
+                    window.__museMediaShareTest = {
+                      status: 'running',
+                      proxyMediaBefore: await call('/api/hatch/media-share/lookup', lookupBody, false),
+                      proxyAuthCheck: await call('/api/auth/check', undefined, true),
+                      proxyMediaAfter: await call('/api/hatch/media-share/lookup', lookupBody, false),
+                      proxyMediaCreate: await call('/api/hatch/media-share', JSON.stringify({media_id: '0'}), false)
+                    };
+                  })();
+                  return 'started';
+                })()
+                """);
+            string result = "{}";
+            for (var i = 0; i < 40; i++)
+            {
+                await Task.Delay(500);
+                result = await WebView.CoreWebView2!.ExecuteScriptAsync("JSON.stringify(window.__museMediaShareTest || null)");
+                if (!result.Contains("pending", StringComparison.OrdinalIgnoreCase) && result.Contains("proxyMediaAfter", StringComparison.OrdinalIgnoreCase)) break;
+            }
+            Log.Info($"media-share test result: {result}");
+        }
+        catch (Exception ex) { Log.Warn($"media-share test failed: {ex.Message}"); }
         System.Windows.Application.Current.Shutdown();
     }
 

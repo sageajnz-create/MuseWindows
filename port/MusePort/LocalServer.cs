@@ -142,12 +142,27 @@ public sealed class LocalServer
             msg.Headers.TryAddWithoutValidation(h.Key, value);
         }
 
+        // Chromium sends Fetch Metadata headers on real browser requests, but
+        // WebView2's intercepted request does not expose Sec-Fetch-* here.
+        // Meta's mutating /api/* endpoints reject POSTs without them (403),
+        // while GETs succeed. Restore same-origin fetch metadata.
+        var acceptHeader = GetHeader(req, "Accept") ?? "";
+        var isNavigation = method == "GET" && acceptHeader.Contains("text/html", StringComparison.OrdinalIgnoreCase);
+        if (GetHeader(req, "Sec-Fetch-Site") is null)
+            msg.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+        if (GetHeader(req, "Sec-Fetch-Mode") is null)
+            msg.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", isNavigation ? "navigate" : "cors");
+        if (GetHeader(req, "Sec-Fetch-Dest") is null)
+            msg.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", isNavigation ? "document" : "empty");
+
         // Cookies from WebView2's store (the page's session lives there).
-        // Web login happens on muse.ai while we serve agent.meta.ai, so merge both.
+        // Web login happens on muse.ai while we serve agent.meta.ai, so merge
+        // both. Query the actual target URL first so muse.ai cookies win over
+        // any same-named agent.meta.ai cookies.
         try
         {
             var byName = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var u in new[] { req.Uri, "https://muse.ai/", "https://agent.meta.ai/" })
+            foreach (var u in new[] { target.ToString(), req.Uri, "https://muse.ai/", "https://agent.meta.ai/" })
             {
                 foreach (var c in await core.CookieManager.GetCookiesAsync(u))
                     byName.TryAdd(c.Name, c.Value);
@@ -192,6 +207,12 @@ public sealed class LocalServer
             headerLines.Add($"Content-Type: {resp.Content.Headers.ContentType?.ToString() ?? "application/octet-stream"}");
 
         Log.Net($"proxy {method} {uri.PathAndQuery} -> {(int)resp.StatusCode} {respBytes.Length}b setCookie={setCookies.Count}");
+        if ((int)resp.StatusCode >= 400)
+        {
+            var snippet = Encoding.UTF8.GetString(respBytes).Replace("\r", " ").Replace("\n", " ");
+            if (snippet.Length > 300) snippet = snippet[..300];
+            Log.Net($"proxy error body {method} {uri.AbsolutePath} -> {(int)resp.StatusCode} {resp.ReasonPhrase}: {snippet}");
+        }
         return core.Environment.CreateWebResourceResponse(
             new MemoryStream(respBytes), (int)resp.StatusCode, resp.ReasonPhrase ?? "", string.Join("\r\n", headerLines));
     }

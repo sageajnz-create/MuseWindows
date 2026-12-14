@@ -456,6 +456,11 @@ public static class SessionBootstrap
         req.Headers.TryAddWithoutValidation("User-Agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36");
         req.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
+        // Fetch Metadata: Meta's mutating endpoints 403 without Sec-Fetch-*
+        // (same reason the page proxy must restore them).
+        req.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+        req.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "cors");
+        req.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "empty");
     }
 
     private static async Task<string?> BuildCookieHeaderAsync(CoreWebView2 core)
