@@ -92,7 +92,28 @@ public static class SessionBootstrap
         if (creds.VmAuthToken is null && creds.GatewayUrl is not null)
             creds = await EnrichWithTokensAsync(core, creds, cookieHeader, "https://muse.ai");
 
+        _cached = creds;
+        _cachedAtUtc = DateTime.UtcNow;
+        if (creds.AuthTokenExpiresAtMs is { } expMs)
+            Log.Info($"authToken exp={DateTimeOffset.FromUnixTimeMilliseconds(expMs):u} (in {(TimeSpan.FromMilliseconds(expMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()).TotalHours):0.0}h)");
         return creds;
+    }
+
+    private static VmCredentials? _cached;
+    private static DateTime _cachedAtUtc = DateTime.MinValue;
+
+    /// <summary>Fast path for JS refreshToken: serve cached credentials while the
+    /// token is still valid, otherwise fetch fresh. (JS refresh timeout is ~8s;
+    /// a full SSR+session fetch chain can exceed it.)</summary>
+    public static async Task<VmCredentials?> GetRefreshedCredentialsAsync(CoreWebView2 core)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var c = _cached;
+        if (c?.VmAuthToken is not null && c.AuthTokenExpiresAtMs is { } exp && exp > now + 30_000) return c;
+        // Opaque tokens (no exp): JS only asks for a refresh when the current
+        // token failed, so always fetch fresh in that case.
+        var fresh = await TryGetAsync(core);
+        return fresh ?? c;
     }
 
     /// <summary>POST /api/auth/check -> {outcome, access_token, viewer_id, session_binding_id}.

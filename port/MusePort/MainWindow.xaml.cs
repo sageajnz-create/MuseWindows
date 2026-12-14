@@ -124,6 +124,7 @@ public partial class MainWindow : Window
 
             InitTray();
             EnsureExplorerMenu();
+            StartTokenRefreshTimer();
 
             if (Options.TestOpenLink is { } testUrl)
             {
@@ -423,16 +424,21 @@ public partial class MainWindow : Window
             var idRaw = idEl.GetRawText();
 
             // VM credential provisioning: replicate the native host via /api/session.
+            // NOTE: Ere() in the bundle strips `accountSession` from our reply and uses
+            // it as the settle validator — it MUST be present and match the init value.
             if (action is "requestVmToken" or "refreshToken")
             {
                 var expired = _creds?.AuthTokenExpiresAtMs is { } exp && exp <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000;
-                if (action == "refreshToken" || _creds?.VmAuthToken is null || expired)
+                if (action == "refreshToken")
+                    _creds = await SessionBootstrap.GetRefreshedCredentialsAsync(core) ?? _creds;
+                else if (_creds?.VmAuthToken is null || expired)
                     _creds = await SessionBootstrap.TryGetAsync(core) ?? _creds;
                 var c = _creds;
                 var replyJson = c?.GatewayUrl is not null
                     ? JsonSerializer.Serialize(new
                     {
                         ok = true,
+                        accountSession = "muse-windows-port",
                         gatewayUrl = c.GatewayUrl,
                         vmName = c.VmName,
                         vmAuthToken = c.VmAuthToken ?? "",
@@ -444,6 +450,25 @@ public partial class MainWindow : Window
                 var res = await core.ExecuteScriptAsync(
                     $"window.__museProvide('{provideName}', {idRaw}, {replyJson})");
                 Log.Bridge($"settle {action} id={idRaw} via {provideName} creds={(c is null ? "none" : "present")} -> {res}");
+                return;
+            }
+
+            // Gateway recovery: fetch fresh credentials, push them into the embed
+            // store via updateToken, then settle with status=refreshed.
+            if (action == "gatewayRecoveryNeeded")
+            {
+                _creds = await SessionBootstrap.GetRefreshedCredentialsAsync(core) ?? _creds;
+                var c = _creds;
+                if (c?.VmAuthToken is not null)
+                {
+                    var expJson = c.AuthTokenExpiresAtMs?.ToString() ?? "null";
+                    var push = $"window.endoHatch?.updateToken({JsonSerializer.Serialize(c.VmAuthToken)}, {expJson}, {JsonSerializer.Serialize(c.NoiseNotaryToken)})";
+                    var pushRes = await core.ExecuteScriptAsync(push);
+                    Log.Bridge($"gatewayRecoveryNeeded: pushed fresh token -> {pushRes}");
+                }
+                var res = await core.ExecuteScriptAsync(
+                    $"window.__museProvide('provideGatewayRecovery', {idRaw}, {{status:'refreshed'}})");
+                Log.Bridge($"settle gatewayRecoveryNeeded id={idRaw} -> {res}");
                 return;
             }
 
@@ -816,6 +841,37 @@ public partial class MainWindow : Window
         _tray?.Dispose();
         _tray = null;
         base.OnClosed(e);
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _tokenTimer;
+
+    /// <summary>Proactively refreshes the gateway auth token before it expires
+    /// (pushes it into the embed store via updateToken), so JS refreshToken
+    /// round-trips almost never fire.</summary>
+    private void StartTokenRefreshTimer()
+    {
+        _tokenTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+        _tokenTimer.Tick += async (_, _) =>
+        {
+            try
+            {
+                var core = WebView.CoreWebView2;
+                if (core is null || !_initSent) return;
+                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                var exp = _creds?.AuthTokenExpiresAtMs;
+                if (exp is null || exp > now + 180_000) return;
+                Log.Info($"token expiring in {(exp.Value - now) / 1000}s; refreshing proactively");
+                var fresh = await SessionBootstrap.GetRefreshedCredentialsAsync(core);
+                if (fresh?.VmAuthToken is null) return;
+                _creds = fresh;
+                var expJson = fresh.AuthTokenExpiresAtMs?.ToString() ?? "null";
+                var push = $"window.endoHatch?.updateToken({JsonSerializer.Serialize(fresh.VmAuthToken)}, {expJson}, {JsonSerializer.Serialize(fresh.NoiseNotaryToken)})";
+                var res = await core.ExecuteScriptAsync(push);
+                Log.Info($"proactive token refresh pushed -> {res}");
+            }
+            catch (Exception ex) { Log.Warn($"proactive token refresh failed: {ex.Message}"); }
+        };
+        _tokenTimer.Start();
     }
 
     private void StartDaemon()
