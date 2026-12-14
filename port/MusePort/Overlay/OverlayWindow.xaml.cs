@@ -226,6 +226,7 @@ public partial class OverlayWindow : Window
     {
         if (!IsVisible) Show();
         Card.Visibility = Visibility.Visible;
+        CardTitle.Visibility = Visibility.Visible; // status heading; hidden once the answer shows
         CaptureDot.Visibility = Visibility.Visible;
         CardTitle.Text = "Looking at your screen...";
         CardBody.Text = "Capturing the game window only.";
@@ -255,9 +256,10 @@ public partial class OverlayWindow : Window
                         "Describe what's happening in this game screenshot, tell me what to do next, and roast my choices a bit. Be brief (max 80 words).");
                     if (!string.IsNullOrWhiteSpace(answer))
                     {
+                        // Just the WOOB label (in XAML) then the actual response —
+                        // no heading repeating the first sentence.
                         var clean = answer.Trim();
-                        var firstSentence = clean.Split(new[] { ". ", ".\n" }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? clean;
-                        CardTitle.Text = firstSentence.Length > 200 ? firstSentence[..200] + "…" : firstSentence;
+                        CardTitle.Visibility = Visibility.Collapsed;
                         CardBody.Text = clean.Length > 1500 ? clean[..1500] + "…" : clean;
                         CardStatus.Text = "Answered by Woob in Muse chat too.";
                         Log.Info($"Woob overlay answer received ({clean.Length} chars)");
