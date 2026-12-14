@@ -29,15 +29,20 @@ public partial class OverlayWindow : Window
     //   Ctrl+Shift+O  show / hide overlay
     //   Ctrl+Shift+A  Ask: capture foreground window, show card
     //   Ctrl+Shift+T  toggle click-through
+    //   Ctrl+Shift+H  minimize / restore answer card (M alias via Ctrl+Shift+M)
     private const int HotkeyShowHide = 0xB001;
     private const int HotkeyAsk = 0xB002;
     private const int HotkeyClickThrough = 0xB003;
+    private const int HotkeyToggleCard = 0xB004;
+    private const int HotkeyToggleCardAlt = 0xB005;
 
     private const uint ModControl = 0x0002;
     private const uint ModShift = 0x0004;
     private const uint VkO = 0x4F;
     private const uint VkA = 0x41;
     private const uint VkT = 0x54;
+    private const uint VkH = 0x48;
+    private const uint VkM = 0x4D;
 
     private const int GwlExStyle = -20;
     private const int WsExTransparent = 0x00000020;
@@ -86,8 +91,10 @@ public partial class OverlayWindow : Window
         RegisterHotKey(helper.Handle, HotkeyShowHide, ModControl | ModShift, VkO);
         RegisterHotKey(helper.Handle, HotkeyAsk, ModControl | ModShift, VkA);
         RegisterHotKey(helper.Handle, HotkeyClickThrough, ModControl | ModShift, VkT);
+        RegisterHotKey(helper.Handle, HotkeyToggleCard, ModControl | ModShift, VkH);
+        RegisterHotKey(helper.Handle, HotkeyToggleCardAlt, ModControl | ModShift, VkM);
 
-        Log.Info("Woob overlay loaded (Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+T click-through)");
+        Log.Info("Woob overlay loaded (Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+H minimize card, Ctrl+Shift+T click-through)");
     }
 
     private void OnClosed(object? sender, EventArgs e)
@@ -96,6 +103,8 @@ public partial class OverlayWindow : Window
         UnregisterHotKey(handle, HotkeyShowHide);
         UnregisterHotKey(handle, HotkeyAsk);
         UnregisterHotKey(handle, HotkeyClickThrough);
+        UnregisterHotKey(handle, HotkeyToggleCard);
+        UnregisterHotKey(handle, HotkeyToggleCardAlt);
         _source?.RemoveHook(WndProc);
     }
 
@@ -168,6 +177,10 @@ public partial class OverlayWindow : Window
             case HotkeyClickThrough:
                 ToggleClickThrough();
                 break;
+            case HotkeyToggleCard:
+            case HotkeyToggleCardAlt:
+                ToggleCard();
+                break;
         }
         return IntPtr.Zero;
     }
@@ -187,11 +200,16 @@ public partial class OverlayWindow : Window
         Log.Info($"Woob overlay click-through: {_clickThrough}");
     }
 
-    private void Avatar_Click(object sender, MouseButtonEventArgs e)
+    private void Avatar_Click(object sender, MouseButtonEventArgs e) => ToggleCard();
+
+    /// <summary>Minimize/restore the answer card (avatar click or Ctrl+Shift+H / Ctrl+Shift+M).</summary>
+    private void ToggleCard()
     {
+        if (!IsVisible) return;
         Card.Visibility = Card.Visibility == Visibility.Visible
             ? Visibility.Collapsed
             : Visibility.Visible;
+        Log.Info($"Woob overlay card: {(Card.Visibility == Visibility.Visible ? "shown" : "minimized")}");
         Dispatcher.BeginInvoke(new Action(PositionBottomRight));
     }
 
