@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Text.Json;
 
 namespace MusePort;
 
@@ -28,6 +29,37 @@ public static class Options
     public static string UserDataDir { get; private set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusePort", "WebView2");
 
+    /// <summary>Woob companion overlay on/off. Resolved at startup: CLI flag
+    /// (--companion-on/--companion-off, session-only) > persisted companion.json > on.</summary>
+    public static bool CompanionEnabled { get; private set; } = true;
+    private static bool? _companionFlag;
+
+    private static readonly string CompanionSettingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusePort", "companion.json");
+
+    /// <summary>Set companion on/off and persist it for future launches.</summary>
+    public static void SetCompanionEnabled(bool enabled)
+    {
+        CompanionEnabled = enabled;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CompanionSettingsPath)!);
+            File.WriteAllText(CompanionSettingsPath, JsonSerializer.Serialize(new { enabled }));
+        }
+        catch (Exception ex) { Log.Warn($"companion setting save failed: {ex.Message}"); }
+    }
+
+    private static bool LoadCompanionEnabledFromDisk()
+    {
+        try
+        {
+            if (!File.Exists(CompanionSettingsPath)) return true;
+            using var doc = JsonDocument.Parse(File.ReadAllText(CompanionSettingsPath));
+            return !doc.RootElement.TryGetProperty("enabled", out var e) || e.ValueKind != JsonValueKind.False;
+        }
+        catch { return true; }
+    }
+
     public static void Parse(string[] args)
     {
         foreach (var a in args)
@@ -49,11 +81,14 @@ public static class Options
             else if (a == "--test-overlay-ask") TestOverlayAsk = true;
             else if (a == "--test-media-share") TestMediaShare = true;
             else if (a.StartsWith("--overlay-side-chat=")) OverlaySideChatTitle = a["--overlay-side-chat=".Length..];
+            else if (a == "--companion-off") _companionFlag = false;
+            else if (a == "--companion-on") _companionFlag = true;
             else if (a.StartsWith("--grant-folder=")) GrantFolderPath = a["--grant-folder=".Length..];
             else if (a.StartsWith("--grant-mode=")) GrantMode = a["--grant-mode=".Length..].ToLowerInvariant();
             else if (a.StartsWith("--check-access=")) CheckAccessPath = a["--check-access=".Length..];
             else if (a.StartsWith("--user-data=")) UserDataDir = a["--user-data=".Length..];
         }
+        CompanionEnabled = _companionFlag ?? LoadCompanionEnabledFromDisk();
         WebRoot ??= FindWebRoot();
     }
 

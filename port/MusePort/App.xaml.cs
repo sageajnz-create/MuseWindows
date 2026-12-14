@@ -23,13 +23,16 @@ public partial class App : System.Windows.Application
         }
         if (Options.GrantFolderPath is { } firstGrantPath) ApplyGrantFolderRequest(firstGrantPath, Options.GrantMode);
 
-        Log.Info($"MusePort starting: mode={Options.Mode} embed={Options.Embed} proxy={Options.Proxy} webroot={Options.WebRoot} userdata={Options.UserDataDir} capture={Options.CapturePath ?? "(none)"}");
+        Log.Info($"MusePort starting: mode={Options.Mode} embed={Options.Embed} proxy={Options.Proxy} companion={(Options.CompanionEnabled ? "on" : "off")} webroot={Options.WebRoot} userdata={Options.UserDataDir} capture={Options.CapturePath ?? "(none)"}");
         var window = new MainWindow();
         MainWindow = window;
         window.Show();
         var overlay = new Overlay.OverlayWindow();
         overlay.CloudAskAsync = window.AskWoobAsync;
-        overlay.Show();
+        overlay.CompanionToggleRequested = () => window.SetCompanionEnabled(!Options.CompanionEnabled);
+        window.CompanionOverlay = overlay;
+        overlay.Show(); // first show initializes handle/hotkeys; hide right away if companion is off
+        if (!Options.CompanionEnabled) overlay.SetEnabled(false);
     }
 
     private static void ApplyGrantFolderRequest(string path, string mode)

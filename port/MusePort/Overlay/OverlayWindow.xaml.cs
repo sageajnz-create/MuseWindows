@@ -26,6 +26,7 @@ namespace MusePort.Overlay;
 public partial class OverlayWindow : Window
 {
     // Hotkeys (global, RegisterHotKey):
+    //   Ctrl+Shift+W  companion on/off master switch (always registered)
     //   Ctrl+Shift+O  show / hide overlay
     //   Ctrl+Shift+A  Ask: capture foreground window, show card
     //   Ctrl+Shift+T  toggle click-through
@@ -35,6 +36,7 @@ public partial class OverlayWindow : Window
     private const int HotkeyClickThrough = 0xB003;
     private const int HotkeyToggleCard = 0xB004;
     private const int HotkeyToggleCardAlt = 0xB005;
+    private const int HotkeyCompanionToggle = 0xB006;
 
     private const uint ModControl = 0x0002;
     private const uint ModShift = 0x0004;
@@ -43,6 +45,7 @@ public partial class OverlayWindow : Window
     private const uint VkT = 0x54;
     private const uint VkH = 0x48;
     private const uint VkM = 0x4D;
+    private const uint VkW = 0x57;
 
     private const int GwlExStyle = -20;
     private const int WsExTransparent = 0x00000020;
@@ -63,10 +66,17 @@ public partial class OverlayWindow : Window
 
     private bool _clickThrough;
     private HwndSource? _source;
+    private IntPtr _hwnd;
+    private bool _hotkeysRegistered;
+    private bool _masterHotkeyRegistered;
 
     /// <summary>Cloud ask route: (capturePath, question) -> answer text, or null on failure.
     /// Set by the app host (MainWindow.AskWoobAsync).</summary>
     public Func<string, string, Task<string?>>? CloudAskAsync { get; set; }
+
+    /// <summary>Invoked by the always-on Ctrl+Shift+W master switch; the host
+    /// flips persisted companion state (tray menu shares the same path).</summary>
+    public Action? CompanionToggleRequested { get; set; }
 
     public OverlayWindow()
     {
@@ -85,26 +95,69 @@ public partial class OverlayWindow : Window
         StartAvatarAnimation();
 
         var helper = new WindowInteropHelper(this);
-        _source = HwndSource.FromHwnd(helper.Handle);
+        _hwnd = helper.Handle;
+        _source = HwndSource.FromHwnd(_hwnd);
         _source?.AddHook(WndProc);
 
-        RegisterHotKey(helper.Handle, HotkeyShowHide, ModControl | ModShift, VkO);
-        RegisterHotKey(helper.Handle, HotkeyAsk, ModControl | ModShift, VkA);
-        RegisterHotKey(helper.Handle, HotkeyClickThrough, ModControl | ModShift, VkT);
-        RegisterHotKey(helper.Handle, HotkeyToggleCard, ModControl | ModShift, VkH);
-        RegisterHotKey(helper.Handle, HotkeyToggleCardAlt, ModControl | ModShift, VkM);
+        RegisterMasterHotkey();
+        if (Options.CompanionEnabled) RegisterHotkeys();
 
-        Log.Info("Woob overlay loaded (Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+H minimize card, Ctrl+Shift+T click-through)");
+        Log.Info("Woob overlay loaded (Ctrl+Shift+W companion on/off, Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+H minimize card, Ctrl+Shift+T click-through)");
+    }
+
+    private void RegisterMasterHotkey()
+    {
+        if (_masterHotkeyRegistered || _hwnd == IntPtr.Zero) return;
+        RegisterHotKey(_hwnd, HotkeyCompanionToggle, ModControl | ModShift, VkW);
+        _masterHotkeyRegistered = true;
+    }
+
+    private void RegisterHotkeys()
+    {
+        if (_hotkeysRegistered || _hwnd == IntPtr.Zero) return;
+        RegisterHotKey(_hwnd, HotkeyShowHide, ModControl | ModShift, VkO);
+        RegisterHotKey(_hwnd, HotkeyAsk, ModControl | ModShift, VkA);
+        RegisterHotKey(_hwnd, HotkeyClickThrough, ModControl | ModShift, VkT);
+        RegisterHotKey(_hwnd, HotkeyToggleCard, ModControl | ModShift, VkH);
+        RegisterHotKey(_hwnd, HotkeyToggleCardAlt, ModControl | ModShift, VkM);
+        _hotkeysRegistered = true;
+    }
+
+    private void UnregisterHotkeys()
+    {
+        if (!_hotkeysRegistered || _hwnd == IntPtr.Zero) return;
+        UnregisterHotKey(_hwnd, HotkeyShowHide);
+        UnregisterHotKey(_hwnd, HotkeyAsk);
+        UnregisterHotKey(_hwnd, HotkeyClickThrough);
+        UnregisterHotKey(_hwnd, HotkeyToggleCard);
+        UnregisterHotKey(_hwnd, HotkeyToggleCardAlt);
+        _hotkeysRegistered = false;
+    }
+
+    /// <summary>Companion on/off: off hides the window and unregisters the
+    /// feature hotkeys (master Ctrl+Shift+W stays live to turn it back on).</summary>
+    public void SetEnabled(bool enabled)
+    {
+        if (enabled)
+        {
+            if (!IsVisible) Show();
+            RegisterHotkeys();
+            PositionBottomRight();
+        }
+        else
+        {
+            UnregisterHotkeys();
+            if (IsVisible) Hide();
+        }
+        Log.Info($"Woob companion {(enabled ? "enabled" : "disabled")}");
     }
 
     private void OnClosed(object? sender, EventArgs e)
     {
-        var handle = new WindowInteropHelper(this).Handle;
-        UnregisterHotKey(handle, HotkeyShowHide);
-        UnregisterHotKey(handle, HotkeyAsk);
-        UnregisterHotKey(handle, HotkeyClickThrough);
-        UnregisterHotKey(handle, HotkeyToggleCard);
-        UnregisterHotKey(handle, HotkeyToggleCardAlt);
+        UnregisterHotkeys();
+        if (_masterHotkeyRegistered && _hwnd != IntPtr.Zero)
+            UnregisterHotKey(_hwnd, HotkeyCompanionToggle);
+        _masterHotkeyRegistered = false;
         _source?.RemoveHook(WndProc);
     }
 
@@ -180,6 +233,9 @@ public partial class OverlayWindow : Window
             case HotkeyToggleCard:
             case HotkeyToggleCardAlt:
                 ToggleCard();
+                break;
+            case HotkeyCompanionToggle:
+                CompanionToggleRequested?.Invoke();
                 break;
         }
         return IntPtr.Zero;

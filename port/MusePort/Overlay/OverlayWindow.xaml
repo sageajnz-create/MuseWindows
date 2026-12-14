@@ -48,7 +48,7 @@
             <Canvas x:Name="AvatarCanvas" Width="72" Height="72"
                     HorizontalAlignment="Right" Cursor="Hand"
                     MouseLeftButtonUp="Avatar_Click"
-                    ToolTip="Woob: click for card, Ctrl+Shift+A ask, Ctrl+Shift+H minimize, Ctrl+Shift+T click-through">
+                    ToolTip="Woob: click for card, Ctrl+Shift+A ask, Ctrl+Shift+H minimize, Ctrl+Shift+W companion on/off">
                 <!-- bob animation applied to this group in code-behind -->
                 <Canvas x:Name="AvatarBody" Width="72" Height="72">
                     <!-- hood -->

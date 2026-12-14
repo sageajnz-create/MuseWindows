@@ -27,6 +27,24 @@ public partial class MainWindow : Window
     private string? _lastConnectionState;
     private bool _recoveryReloadPending;
 
+    /// <summary>Woob companion overlay window (set by App at startup).</summary>
+    public Overlay.OverlayWindow? CompanionOverlay { get; set; }
+    private System.Windows.Forms.ToolStripMenuItem? _companionMenuItem;
+
+    /// <summary>Companion on/off (tray menu + Ctrl+Shift+W): persists the
+    /// setting, shows/hides the overlay, syncs the tray checkmark.</summary>
+    public void SetCompanionEnabled(bool enabled)
+    {
+        Options.SetCompanionEnabled(enabled);
+        CompanionOverlay?.SetEnabled(enabled);
+        if (_companionMenuItem is not null)
+        {
+            _companionMenuItem.Checked = enabled;
+            _companionMenuItem.Text = enabled ? "Woob companion: On" : "Woob companion: Off";
+        }
+        Log.Info($"Woob companion {(enabled ? "on" : "off")} (persisted)");
+    }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -1021,6 +1039,14 @@ public partial class MainWindow : Window
                 _grants = GrantsStore.Load();
                 await PushFileAccessSettingsAsync(WebView.CoreWebView2);
             }));
+            _companionMenuItem = new System.Windows.Forms.ToolStripMenuItem(
+                Options.CompanionEnabled ? "Woob companion: On" : "Woob companion: Off",
+                null, (_, _) => SetCompanionEnabled(!Options.CompanionEnabled))
+            {
+                Checked = Options.CompanionEnabled,
+            };
+            menu.Items.Add(_companionMenuItem);
+            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("(or press Ctrl+Shift+W)") { Enabled = false });
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Quit", null, (_, _) =>
             {
