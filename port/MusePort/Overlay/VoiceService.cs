@@ -35,6 +35,9 @@ public sealed class VoiceService : IDisposable
     private int _speakGen;
     private NAudio.Wave.WaveOutEvent? _player;
     private NAudio.Wave.Mp3FileReader? _reader;
+    private readonly object _playLock = new();
+    private readonly System.Collections.Generic.Queue<byte[]> _segments = new();
+    private bool _segmentPlaying;
 
     public string? VoiceName { get; private set; }
 
@@ -59,6 +62,31 @@ public sealed class VoiceService : IDisposable
         try { _synth?.SpeakAsyncCancelAll(); } catch { /* best effort */ }
     }
 
+    /// <summary>Pre-resolve voice id + cookies so the first roast doesn't pay lookup latency.
+    /// Retries for a while: at overlay load, login/bootstrap may not be ready yet.</summary>
+    public void WarmUp()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                for (var attempt = 0; attempt < 6; attempt++)
+                {
+                    var id = await GetVoiceIdAsync();
+                    if (id is not null)
+                    {
+                        if (CookieHeaderProvider is not null) await CookieHeaderProvider();
+                        Log.Info("Woob voice warmed up");
+                        return;
+                    }
+                    await Task.Delay(4000);
+                }
+                Log.Warn("voice warm-up: no voice id yet (will retry on first speak)");
+            }
+            catch (Exception ex) { Log.Warn($"voice warm-up failed: {ex.Message}"); }
+        });
+    }
+
     private async Task<bool> TrySpeakWoobAsync(string text, int gen)
     {
         try
@@ -66,15 +94,18 @@ public sealed class VoiceService : IDisposable
             var voiceId = await GetVoiceIdAsync();
             if (voiceId is null || gen != Volatile.Read(ref _speakGen)) return false;
 
-            var bytes = await TryBufferedTtsAsync(voiceId, text, gen)
-                ?? await TryStreamTtsAsync(voiceId, text, gen);
+            // Stream first: playback starts on the first chunks while the rest
+            // generates (fastest time-to-voice for live roasts). Buffered is fallback.
+            if (await TryStreamPlayAsync(voiceId, text, gen)) return true;
+            if (gen != Volatile.Read(ref _speakGen)) return false;
+            var bytes = await TryBufferedTtsAsync(voiceId, text, gen);
             if (bytes is null || bytes.Length == 0 || gen != Volatile.Read(ref _speakGen))
             {
                 Log.Warn("Woob TTS failed (falling back to local voice)");
                 return false;
             }
-            Log.Info($"Woob voice (real): speaking via voice id (len={voiceId.Length}), audio {bytes.Length}b");
-            PlayMp3(bytes, gen);
+            Log.Info($"Woob voice (real, buffered): speaking via voice id (len={voiceId.Length}), audio {bytes.Length}b");
+            EnqueueSegment(bytes, gen);
             return true;
         }
         catch (Exception ex)
@@ -121,8 +152,12 @@ public sealed class VoiceService : IDisposable
         }
     }
 
-    /// <summary>POST /api/hatch/voice/tts/stream {voiceId,text,audioFormat:mp3} (SSE tts.delta base64).</summary>
-    private async Task<byte[]?> TryStreamTtsAsync(string voiceId, string text, int gen)
+    /// <summary>
+    /// POST /api/hatch/voice/tts/stream (SSE tts.delta base64 mp3). Starts
+    /// playback as soon as ~12KB has arrived and chains further segments as
+    /// they stream in. Returns true if any audio was started.
+    /// </summary>
+    private async Task<bool> TryStreamPlayAsync(string voiceId, string text, int gen)
     {
         try
         {
@@ -132,26 +167,67 @@ public sealed class VoiceService : IDisposable
             req.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
             req.Content = new StringContent(
                 JsonSerializer.Serialize(new { voiceId, text, audioFormat = "mp3" }), Encoding.UTF8, "application/json");
-            using var resp = await Http.SendAsync(req);
+            using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
             if (!resp.IsSuccessStatusCode)
             {
                 var errBody = await resp.Content.ReadAsStringAsync();
                 Log.Warn($"Woob TTS stream POST -> {(int)resp.StatusCode} body={errBody[..Math.Min(220, errBody.Length)]}");
-                return null;
+                return false;
             }
-            var sse = await resp.Content.ReadAsStringAsync();
-            using var ms = new MemoryStream();
-            foreach (Match m in Regex.Matches(sse, "\"audio\"\\s*:\\s*\"([A-Za-z0-9+/=]+)\""))
+            var started = false;
+            var total = 0;
+            var buffer = new System.Collections.Generic.List<byte>();
+            await using var stream = await resp.Content.ReadAsStreamAsync();
+            using var reader = new StreamReader(stream);
+            string? line;
+            while ((line = await reader.ReadLineAsync()) is not null)
             {
-                var chunk = Convert.FromBase64String(m.Groups[1].Value);
-                await ms.WriteAsync(chunk, 0, chunk.Length);
+                if (gen != Volatile.Read(ref _speakGen)) return started;
+                if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                var json = line[5..].Trim();
+                if (json == "[DONE]") break;
+                string? b64 = null;
+                try
+                {
+                    using var doc = JsonDocument.Parse(json);
+                    var root = doc.RootElement;
+                    if (root.ValueKind == JsonValueKind.Object
+                        && root.TryGetProperty("type", out var t) && t.GetString() == "tts.done")
+                        break;
+                    if (root.ValueKind == JsonValueKind.Object
+                        && root.TryGetProperty("audio", out var a) && a.ValueKind == JsonValueKind.String)
+                        b64 = a.GetString();
+                }
+                catch { /* partial/non-JSON frame: ignore */ }
+                if (string.IsNullOrEmpty(b64)) continue;
+                var chunk = Convert.FromBase64String(b64);
+                buffer.AddRange(chunk);
+                total += chunk.Length;
+                if (!started && buffer.Count >= 12288)
+                {
+                    EnqueueSegment(buffer.ToArray(), gen);
+                    buffer.Clear();
+                    started = true;
+                    Log.Info($"Woob voice (real): streaming playback started ({total}b in)");
+                }
+                else if (started && buffer.Count >= 65536)
+                {
+                    EnqueueSegment(buffer.ToArray(), gen);
+                    buffer.Clear();
+                }
             }
-            return ms.Length > 0 ? ms.ToArray() : null;
+            if (buffer.Count > 0 && gen == Volatile.Read(ref _speakGen))
+            {
+                EnqueueSegment(buffer.ToArray(), gen);
+                started = true;
+            }
+            Log.Info($"Woob voice (real): stream done, {total}b total, played={started}");
+            return started;
         }
         catch (Exception ex)
         {
             Log.Warn($"streaming Woob TTS failed: {ex.Message}");
-            return null;
+            return false;
         }
     }
 
@@ -192,33 +268,86 @@ public sealed class VoiceService : IDisposable
         req.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "empty");
     }
 
-    private void PlayMp3(byte[] bytes, int gen)
+    private void EnqueueSegment(byte[] bytes, int gen)
     {
-        StopPlaybackOnly();
-        var stream = new MemoryStream(bytes);
-        var reader = new NAudio.Wave.Mp3FileReader(stream);
-        var player = new NAudio.Wave.WaveOutEvent();
-        _reader = reader;
-        _player = player;
-        player.PlaybackStopped += (_, _) =>
+        if (bytes.Length == 0) return;
+        bool start;
+        lock (_playLock)
         {
-            if (gen != Volatile.Read(ref _speakGen)) return;
-            try { player.Dispose(); } catch { /* ignore */ }
-            try { reader.Dispose(); } catch { /* ignore */ }
-            try { stream.Dispose(); } catch { /* ignore */ }
-            if (ReferenceEquals(_player, player)) { _player = null; _reader = null; }
-        };
-        player.Init(reader);
-        player.Play();
+            _segments.Enqueue(bytes);
+            start = !_segmentPlaying;
+            if (start) _segmentPlaying = true;
+        }
+        if (start) PlayNextSegment(gen);
+    }
+
+    private void PlayNextSegment(int gen)
+    {
+        byte[]? bytes;
+        lock (_playLock)
+        {
+            if (_segments.Count == 0)
+            {
+                _segmentPlaying = false;
+                return;
+            }
+            bytes = _segments.Dequeue();
+        }
+        if (gen != Volatile.Read(ref _speakGen))
+        {
+            lock (_playLock) _segmentPlaying = false;
+            return;
+        }
+        MemoryStream? stream = null;
+        NAudio.Wave.Mp3FileReader? reader = null;
+        NAudio.Wave.WaveOutEvent? player = null;
+        try
+        {
+            stream = new MemoryStream(bytes);
+            reader = new NAudio.Wave.Mp3FileReader(stream);
+            player = new NAudio.Wave.WaveOutEvent();
+            lock (_playLock) { _player = player; _reader = reader; }
+            var p = player; var r = reader; var s = stream;
+            player.PlaybackStopped += (_, _) =>
+            {
+                try { p.Dispose(); } catch { /* ignore */ }
+                try { r.Dispose(); } catch { /* ignore */ }
+                try { s.Dispose(); } catch { /* ignore */ }
+                lock (_playLock)
+                {
+                    if (ReferenceEquals(_player, p)) { _player = null; _reader = null; }
+                }
+                if (gen == Volatile.Read(ref _speakGen)) PlayNextSegment(gen);
+                else lock (_playLock) _segmentPlaying = false;
+            };
+            player.Init(reader);
+            player.Play();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Woob audio segment failed ({bytes.Length}b): {ex.Message}");
+            try { player?.Dispose(); } catch { /* ignore */ }
+            try { reader?.Dispose(); } catch { /* ignore */ }
+            try { stream?.Dispose(); } catch { /* ignore */ }
+            if (gen == Volatile.Read(ref _speakGen)) PlayNextSegment(gen);
+            else lock (_playLock) _segmentPlaying = false;
+        }
     }
 
     private void StopPlaybackOnly()
     {
-        try { _player?.Stop(); } catch { /* best effort */ }
-        try { _player?.Dispose(); } catch { /* ignore */ }
-        _player = null;
-        try { _reader?.Dispose(); } catch { /* ignore */ }
-        _reader = null;
+        NAudio.Wave.WaveOutEvent? player;
+        NAudio.Wave.Mp3FileReader? reader;
+        lock (_playLock)
+        {
+            _segments.Clear();
+            _segmentPlaying = false;
+            player = _player; _player = null;
+            reader = _reader; _reader = null;
+        }
+        try { player?.Stop(); } catch { /* best effort */ }
+        try { player?.Dispose(); } catch { /* ignore */ }
+        try { reader?.Dispose(); } catch { /* ignore */ }
     }
 
     private void SpeakSapi(string text)
@@ -264,10 +393,10 @@ public sealed class VoiceService : IDisposable
         s = s.Replace("*", "").Replace("#", "").Replace("`", "").Replace(">", "");
         s = Regex.Replace(s, @"https?://\S+", "");
         s = Regex.Replace(s, @"\s+", " ").Trim();
-        if (s.Length > 400)
+        if (s.Length > 220)
         {
-            var cut = s.LastIndexOf(". ", 400);
-            s = cut > 120 ? s[..(cut + 1)] : s[..400];
+            var cut = s.LastIndexOf(". ", 220);
+            s = cut > 120 ? s[..(cut + 1)] : s[..220];
         }
         return s;
     }

@@ -118,7 +118,7 @@ public partial class OverlayWindow : Window
 
     private const string WatchPrompt =
         "You're live-watching my screen as my gaming companion. If something notable is happening right now " +
-        "(big fight, death or low HP, rare loot, boss, stuck/confused moment, funny fail), reply in at most 40 words: " +
+        "(big fight, death or low HP, rare loot, boss, stuck/confused moment, funny fail), reply in at most 30 words: " +
         "what you see plus one quick tip or roast. If nothing notable, reply with only the word: SILENT";
 
     public OverlayWindow()
@@ -145,6 +145,7 @@ public partial class OverlayWindow : Window
         RegisterMasterHotkey();
         if (Options.CompanionEnabled) RegisterHotkeys();
         if (Options.CompanionEnabled && Options.CompanionWatchEnabled) StartWatch();
+        if (Options.CompanionEnabled && Options.CompanionVoiceEnabled) _voice.WarmUp();
 
         Log.Info("Woob overlay loaded (Ctrl+Shift+W companion on/off, Ctrl+Shift+L watch, Ctrl+Shift+R talk, Ctrl+Shift+V voice, Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+H minimize card, Ctrl+Shift+T click-through)");
     }
@@ -630,7 +631,7 @@ public partial class OverlayWindow : Window
                 try
                 {
                     var answer = await CloudAskAsync(path,
-                        "Describe what's happening in this game screenshot, tell me what to do next, and roast my choices a bit. Be brief (max 80 words).");
+                        "Describe what's happening in this game screenshot, tell me what to do next, and roast my choices a bit. Be very brief (max 35 words) — snappy one-liner energy.");
                     if (!string.IsNullOrWhiteSpace(answer))
                     {
                         // Just the WOOB label (in XAML) then the actual response —

@@ -1,4 +1,6 @@
 ﻿using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -780,11 +782,21 @@ public partial class MainWindow : Window
                 var b = await File.ReadAllBytesAsync(p);
                 if (b.Length == 0 || b.Length > 40 * 1024 * 1024) continue;
                 var mime = MimeForPath(p);
+                var fileName = Path.GetFileName(p);
+                // Downscale big screenshots for upload: faster bridge transfer +
+                // faster vision inference, same roast quality at companion scale.
+                if (mime.StartsWith("image", StringComparison.OrdinalIgnoreCase)
+                    && TryDownscaleJpeg(b) is { } smaller)
+                {
+                    b = smaller;
+                    mime = "image/jpeg";
+                    fileName = Path.ChangeExtension(fileName, ".jpg");
+                }
                 attach.Add(new Dictionary<string, object?>
                 {
                     ["dataBase64"] = Convert.ToBase64String(b),
                     ["mimeType"] = mime,
-                    ["filename"] = Path.GetFileName(p),
+                    ["filename"] = fileName,
                     ["category"] = mime.StartsWith("audio", StringComparison.OrdinalIgnoreCase) ? "audio"
                         : mime.StartsWith("video", StringComparison.OrdinalIgnoreCase) ? "video" : "image",
                 });
@@ -1081,6 +1093,29 @@ public partial class MainWindow : Window
             Log.Warn($"endoRupload failed: {ex.Message}");
             await Reply(JsonSerializer.Serialize(new { __museError = "Upload failed" }));
         }
+    }
+
+    /// <summary>Downscale an image to max 1280px wide JPEG for faster upload/inference; null if not needed/possible.</summary>
+    private static byte[]? TryDownscaleJpeg(byte[] imageBytes)
+    {
+        try
+        {
+            using var msIn = new MemoryStream(imageBytes);
+            using var img = Image.FromStream(msIn);
+            const int maxW = 1280;
+            if (img.Width <= maxW) return null;
+            var h = Math.Max(1, (int)(img.Height * (double)maxW / img.Width));
+            using var bmp = new Bitmap(maxW, h);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(img, 0, 0, maxW, h);
+            }
+            using var msOut = new MemoryStream();
+            bmp.Save(msOut, ImageFormat.Jpeg);
+            return msOut.ToArray();
+        }
+        catch { return null; }
     }
 
     private static string MimeForPath(string path) => Path.GetExtension(path).ToLowerInvariant() switch
