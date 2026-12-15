@@ -465,7 +465,7 @@ public partial class OverlayWindow : Window
                 return;
             }
 
-            path = await Task.Run(CaptureService.CaptureForegroundWindow);
+            path = await Task.Run(() => CaptureService.CaptureForegroundWindowScreenCopy());
             if (path is null) return;
 
             var sig = CaptureService.FrameSignature(path);

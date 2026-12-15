@@ -143,6 +143,56 @@ public static class CaptureService
         return path;
     }
 
+    /// <summary>
+    /// Lightweight foreground capture for watch-mode ticks: GDI screen copy
+    /// scaled down, WITHOUT PrintWindow. PrintWindow pokes the game window's
+    /// own rendering every call (visible hitches in DX/GL games); a screen
+    /// copy doesn't interact with the game at all. Quality is plenty for
+    /// change detection, and the smaller bitmap encodes fast.
+    /// </summary>
+    public static string? CaptureForegroundWindowScreenCopy(int maxWidth = 854)
+    {
+        var hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero) return null;
+        if (!GetWindowRect(hwnd, out var rect)) return null;
+
+        var width = rect.Right - rect.Left;
+        var height = rect.Bottom - rect.Top;
+        if (width <= 0 || height <= 0) return null;
+
+        var scale = Math.Min(1.0, maxWidth / (double)width);
+        var smallW = Math.Max(16, (int)(width * scale));
+        var smallH = Math.Max(16, (int)(height * scale));
+
+        using var full = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(full))
+        {
+            try
+            {
+                g.CopyFromScreen(rect.Left, rect.Top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+            }
+            catch { return null; }
+        }
+
+        Directory.CreateDirectory(CapturesDir);
+        var path = Path.Combine(CapturesDir, $"ask-{DateTime.Now:yyyyMMdd-HHmmss}.png");
+        if (smallW < width)
+        {
+            using var small = new Bitmap(smallW, smallH, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(small))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(full, 0, 0, smallW, smallH);
+            }
+            small.Save(path, ImageFormat.Png);
+        }
+        else
+        {
+            full.Save(path, ImageFormat.Png);
+        }
+        return path;
+    }
+
     private static bool IsBlank(Bitmap bitmap)
     {
         // PrintWindow can succeed with an all-black frame for some
