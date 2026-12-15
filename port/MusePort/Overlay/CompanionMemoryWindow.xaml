@@ -27,6 +27,11 @@
         </StackPanel>
 
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+            <TextBlock Text="Notes for:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <ComboBox x:Name="ContextCombo" Width="280" SelectionChanged="Context_Changed"/>
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
             <TextBox x:Name="NoteText" Width="320" Height="26" VerticalContentAlignment="Center"
                      ToolTip="e.g. Playing Bleed Bow Deadeye, lvl 87, scuffed armour"/>
             <Button Content="Add note" Width="90" Margin="8,0,0,0" Click="Add_Click"/>

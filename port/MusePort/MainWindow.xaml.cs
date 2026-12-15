@@ -683,8 +683,8 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Standing style for Woob companion replies: casual, funny, roast level + memory notes.</summary>
-    private static string BuildStylePrefix(IReadOnlyList<string> memoryNotes)
+    /// <summary>Standing style for Woob companion replies: casual, funny, roast level + memory + per-game context.</summary>
+    private static string BuildStylePrefix(IReadOnlyList<string> memoryNotes, string? gameContextLine)
     {
         var roast = Options.CompanionRoastLevel switch
         {
@@ -696,6 +696,7 @@ public partial class MainWindow : Window
                 $"and {roast} my choices (build, gear, positioning, \"one more pull\" decisions). ";
         var mem = Overlay.CompanionMemory.SummaryOf(memoryNotes);
         if (mem.Length > 0) s += $"Remember about me: {mem}. ";
+        if (!string.IsNullOrEmpty(gameContextLine)) s += gameContextLine;
         return s;
     }
 
@@ -835,8 +836,24 @@ public partial class MainWindow : Window
                 ? "undefined"
                 : JsonSerializer.Serialize(new { preConnectFallback = new { threadId = targetSessionId } });
             var memoryNotes = Overlay.CompanionMemory.Load();
-            Log.Info($"AskWoob: memory notes={memoryNotes.Count} roast={Options.CompanionRoastLevel}");
-            var styledQuestion = BuildStylePrefix(memoryNotes) + question;
+            string? gameLine = null;
+            var gameKey = "none";
+            var gameNotes = 0;
+            try
+            {
+                var detected = Overlay.GameProfiles.Detect();
+                if (detected is { } d)
+                {
+                    var store = Overlay.GameProfiles.Load();
+                    var profile = Overlay.GameProfiles.GetOrCreate(store, d.Key, d.Name);
+                    gameKey = profile.Key;
+                    gameNotes = profile.Notes.Count;
+                    gameLine = Overlay.GameProfiles.ContextLine(profile);
+                }
+            }
+            catch (Exception ex) { Log.Warn($"game context detect failed: {ex.Message}"); }
+            Log.Info($"AskWoob: memory notes={memoryNotes.Count} roast={Options.CompanionRoastLevel} game={gameKey} gameNotes={gameNotes}");
+            var styledQuestion = BuildStylePrefix(memoryNotes, gameLine) + question;
             var script = $"(()=>{{try{{window.endoHatch.send({JsonSerializer.Serialize(styledQuestion)}, {JsonSerializer.Serialize(attach)}, {JsonSerializer.Serialize(sendId)}, undefined, {optionsJson}); return 'sent';}}catch(e){{return 'err:'+e.message}}}})()";
             var sendRes = await core.ExecuteScriptAsync(script);
             Log.Info($"AskWoob send -> {sendRes}");
