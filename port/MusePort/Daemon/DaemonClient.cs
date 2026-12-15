@@ -576,6 +576,78 @@ public static class DaemonClient
         }
     }
 
+    /// <summary>
+    /// Resolves the user's active Woob voice id via the gateway
+    /// (voice.active_voice), trying the HTTP-mapped path variants the web
+    /// transport uses. Returns null when unavailable (caller falls back).
+    /// </summary>
+    public static async Task<string?> GetActiveVoiceIdAsync(Func<Task<VmCredentials?>> credsProvider)
+    {
+        var creds = await credsProvider();
+        if (creds?.VmAuthToken is null) return null;
+        using var client = new GatewayClient();
+        try
+        {
+            await client.ConnectAsync(BuildGatewayUrl(creds, Guid.NewGuid().ToString()));
+            await RegisterCapabilitiesAsync(client);
+            foreach (var (method, path) in new[]
+            {
+                ("POST", "/voice/active-voice"),
+                ("GET", "/voice/active-voice"),
+                ("POST", "/voice/active_voice"),
+            })
+            {
+                try
+                {
+                    var body = method == "POST" ? Encoding.UTF8.GetBytes("{}") : Array.Empty<byte>();
+                    var resp = await client.RequestAsync(0, method, path, body, timeout: TimeSpan.FromSeconds(15));
+                    if (resp.Status != 200) continue;
+                    using var doc = JsonDocument.Parse(resp.Body);
+                    var voiceId = FindVoiceId(doc.RootElement);
+                    if (voiceId is not null)
+                    {
+                        Log.Info($"voice.active_voice via {method} {path}: present(len={voiceId.Length})");
+                        return voiceId;
+                    }
+                }
+                catch (Exception ex) { Log.Net($"active-voice {method} {path} failed: {ex.Message}"); }
+            }
+            Log.Warn("voice.active_voice: no voice id from gateway (falling back to local TTS)");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"active-voice lookup failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static string? FindVoiceId(JsonElement e)
+    {
+        if (e.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var p in e.EnumerateObject())
+            {
+                if (p.Value.ValueKind == JsonValueKind.String && p.Name is "voice_id" or "voiceId")
+                    return p.Value.GetString();
+            }
+            foreach (var p in e.EnumerateObject())
+            {
+                var hit = FindVoiceId(p.Value);
+                if (hit is not null) return hit;
+            }
+        }
+        else if (e.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in e.EnumerateArray())
+            {
+                var hit = FindVoiceId(item);
+                if (hit is not null) return hit;
+            }
+        }
+        return null;
+    }
+
     private static string? FindSessionIdByTitle(JsonElement e, string title)
     {
         if (e.ValueKind == JsonValueKind.Object)

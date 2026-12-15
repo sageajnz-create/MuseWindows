@@ -85,6 +85,34 @@ public partial class MainWindow : Window
         StateChanged += OnWindowStateChanged;
         System.Windows.Application.Current.SessionEnding += (_, _) => _exitRequested = true;
         Daemon.DaemonClient.GatewayRecovered += OnGatewayRecovered;
+        // Real Woob voice plumbing: cookies from the WebView2 profile +
+        // active voice id from the gateway (see VoiceService).
+        // NOTE: WebView2/Core objects are UI-thread affine; voice calls run on
+        // background tasks, so marshal provider bodies onto the dispatcher.
+        Overlay.VoiceService.CookieHeaderProvider = async () =>
+            await await Dispatcher.InvokeAsync(async () =>
+                WebView.CoreWebView2 is { } c ? await SessionBootstrap.GetCookieHeaderAsync(c) : null);
+        Overlay.VoiceService.ActiveVoiceIdProvider = async () =>
+            await await Dispatcher.InvokeAsync(async () =>
+            {
+                if (WebView.CoreWebView2 is not { } c) return null;
+                var id = await Daemon.DaemonClient.GetActiveVoiceIdAsync(
+                    async () => await SessionBootstrap.GetRefreshedCredentialsAsync(c));
+                if (id is not null) return id;
+                // Fallback: voice picked in Hatch settings persists to localStorage.
+                try
+                {
+                    var raw = await c.ExecuteScriptAsync("localStorage.getItem('hatch_web:hatch_voice_id')");
+                    var stored = JsonSerializer.Deserialize<string>(raw)?.Trim().Trim('"');
+                    if (!string.IsNullOrWhiteSpace(stored))
+                    {
+                        Log.Info($"active voice id from localStorage (len={stored.Length})");
+                        return stored;
+                    }
+                }
+                catch { /* best effort */ }
+                return null;
+            });
     }
 
     /// <summary>Daemon reconnected to the gateway: push a fresh token into the

@@ -463,6 +463,9 @@ public static class SessionBootstrap
         req.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "empty");
     }
 
+    /// <summary>Cookie header for the WebView2 profile's muse.ai/agent sessions (for direct API calls).</summary>
+    public static Task<string?> GetCookieHeaderAsync(CoreWebView2 core) => BuildCookieHeaderAsync(core);
+
     private static async Task<string?> BuildCookieHeaderAsync(CoreWebView2 core)
     {
         var byName = new Dictionary<string, string>(StringComparer.Ordinal);
