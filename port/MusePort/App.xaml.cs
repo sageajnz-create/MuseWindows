@@ -28,8 +28,8 @@ public partial class App : System.Windows.Application
         MainWindow = window;
         window.Show();
         var overlay = new Overlay.OverlayWindow();
-        overlay.CloudAskAsync = window.AskWoobAsync;
-        overlay.CloudAskAttachmentsAsync = window.AskWoobWithAttachmentsAsync;
+        overlay.CloudAskAsync = (p, q, cb) => window.AskWoobAsync(p, q, cb);
+        overlay.CloudAskAttachmentsAsync = (ps, q, cb) => window.AskWoobWithAttachmentsAsync(ps, q, cb);
         overlay.CompanionToggleRequested = () => window.SetCompanionEnabled(!Options.CompanionEnabled);
         overlay.WatchToggleRequested = () => window.SetCompanionWatchEnabled(!Options.CompanionWatchEnabled);
         overlay.VoiceToggleRequested = () => window.SetCompanionVoiceEnabled(!Options.CompanionVoiceEnabled);

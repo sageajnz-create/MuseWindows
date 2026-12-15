@@ -682,14 +682,14 @@ public partial class MainWindow : Window
     /// collects the assistant reply from daemon-connection chat events.
     /// Returns the answer text, or null on failure/timeout.
     /// </summary>
-    public Task<string?> AskWoobAsync(string capturePath, string question) =>
-        AskWoobCoreAsync(new[] { capturePath }, question);
+    public Task<string?> AskWoobAsync(string capturePath, string question, Action<string>? onPartialText = null) =>
+        AskWoobCoreAsync(new[] { capturePath }, question, onPartialText);
 
     /// <summary>Like AskWoobAsync but with arbitrary attachments (e.g. push-to-talk audio + screenshot).</summary>
-    public Task<string?> AskWoobWithAttachmentsAsync(IReadOnlyList<string> paths, string question) =>
-        AskWoobCoreAsync(paths, question);
+    public Task<string?> AskWoobWithAttachmentsAsync(IReadOnlyList<string> paths, string question, Action<string>? onPartialText = null) =>
+        AskWoobCoreAsync(paths, question, onPartialText);
 
-    private async Task<string?> AskWoobCoreAsync(IReadOnlyList<string> attachmentPaths, string question)
+    private async Task<string?> AskWoobCoreAsync(IReadOnlyList<string> attachmentPaths, string question, Action<string>? onPartialText = null)
     {
         if (!await _askLock.WaitAsync(0)) return null;
         string? sendId = null;
@@ -738,6 +738,12 @@ public partial class MainWindow : Window
                         if (seq >= 0) lastSeq = seq;
                         var t = PS("text");
                         if (t is not null) lock (accum) accum.Append(t);
+                        if (onPartialText is not null)
+                        {
+                            string snapshot;
+                            lock (accum) snapshot = accum.ToString();
+                            try { onPartialText(snapshot); } catch { /* early-speech best effort */ }
+                        }
                     }
                 }
                 else if (ev == "delta.message_done" && assistantId is not null && PS("message_id") == assistantId)

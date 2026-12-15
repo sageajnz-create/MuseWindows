@@ -81,10 +81,17 @@ public partial class OverlayWindow : Window
 
     /// <summary>Cloud ask route: (capturePath, question) -> answer text, or null on failure.
     /// Set by the app host (MainWindow.AskWoobAsync).</summary>
-    public Func<string, string, Task<string?>>? CloudAskAsync { get; set; }
+    public Func<string, string, Action<string>?, Task<string?>>? CloudAskAsync { get; set; }
 
     /// <summary>Multi-attachment ask route (push-to-talk audio + screenshot).</summary>
-    public Func<IReadOnlyList<string>, string, Task<string?>>? CloudAskAttachmentsAsync { get; set; }
+    public Func<IReadOnlyList<string>, string, Action<string>?, Task<string?>>? CloudAskAttachmentsAsync { get; set; }
+
+    // Early speech: speak Woob's first sentence while the reply is still generating.
+    private static readonly System.Text.RegularExpressions.Regex FirstSentenceRe =
+        new(@"^.{20,}?[.!?](?=\s|$)", System.Text.RegularExpressions.RegexOptions.Singleline);
+    private volatile string _earlySpoken = "";
+    private string? _pendingRemainder;
+    private volatile bool _earlyDebugLogged;
 
     public const string VoiceAskPrompt =
         "Voice message from me (audio attached, plus a screenshot of what I'm looking at): transcribe what I said in the audio, " +
@@ -225,8 +232,85 @@ public partial class OverlayWindow : Window
     /// <summary>Voice callouts on/off (host persists; off also cuts current speech).</summary>
     public void SetVoiceEnabled(bool enabled)
     {
-        if (!enabled) _voice.Stop();
+        if (!enabled)
+        {
+            _pendingRemainder = null;
+            _voice.PlaybackFinished -= OnVoiceFinished;
+            _voice.Stop();
+        }
         Log.Info($"Woob voice {(enabled ? "enabled" : "disabled")}");
+    }
+
+    private void ResetEarlySpeech()
+    {
+        _earlySpoken = "";
+        _pendingRemainder = null;
+        _earlyDebugLogged = false;
+        _voice.PlaybackFinished -= OnVoiceFinished;
+    }
+
+    /// <summary>Partial-reply callback (daemon thread): speak the first complete sentence ASAP.</summary>
+    private void MaybeSpeakFirstSentence(string partial)
+    {
+        if (!Options.CompanionVoiceEnabled || _earlySpoken.Length > 0) return;
+        var trimmed = partial.TrimStart();
+        if (!_earlyDebugLogged && trimmed.Length >= 20)
+        {
+            _earlyDebugLogged = true;
+            Log.Net($"early-voice debug: partial {trimmed.Length} chars: {trimmed[..Math.Min(90, trimmed.Length)]}");
+        }
+        var m = FirstSentenceRe.Match(trimmed);
+        string sentence;
+        if (m.Success)
+        {
+            sentence = m.Value.Trim();
+        }
+        else if (trimmed.Length >= 60)
+        {
+            // No sentence break yet (long/fragmented opener): speak the first
+            // ~60 chars at a word boundary now; remainder follows after.
+            var cut = trimmed.LastIndexOf(' ', 60);
+            if (cut < 40) return;
+            sentence = trimmed[..cut].Trim();
+        }
+        else
+        {
+            return;
+        }
+        if (sentence.Length < 20) return;
+        _earlySpoken = sentence;
+        Log.Info($"Woob early-voice: speaking first sentence ({sentence.Length} chars) while reply finishes");
+        _voice.Speak(sentence);
+    }
+
+    private void SpeakRemainderAfterEarly(string clean)
+    {
+        var toSpeak = clean;
+        var early = _earlySpoken;
+        if (early.Length > 0 && clean.StartsWith(early, StringComparison.Ordinal))
+            toSpeak = clean[early.Length..].Trim();
+        _earlySpoken = "";
+        if (toSpeak.Length == 0) return;
+        if (_voice.IsPlaying)
+        {
+            _pendingRemainder = toSpeak;
+            _voice.PlaybackFinished -= OnVoiceFinished;
+            _voice.PlaybackFinished += OnVoiceFinished;
+            Log.Info("Woob early-voice: remainder queued behind first sentence");
+        }
+        else
+        {
+            _voice.Speak(toSpeak);
+        }
+    }
+
+    private void OnVoiceFinished()
+    {
+        _voice.PlaybackFinished -= OnVoiceFinished;
+        var pending = _pendingRemainder;
+        _pendingRemainder = null;
+        if (!string.IsNullOrWhiteSpace(pending) && Options.CompanionVoiceEnabled)
+            _voice.Speak(pending);
     }
 
     private void ToggleTalk()
@@ -307,7 +391,8 @@ public partial class OverlayWindow : Window
             var attachments = new List<string> { path };
             if (capturePath is not null) attachments.Add(capturePath);
             Log.Info($"Woob push-to-talk: sending voice note ({new FileInfo(path).Length}b audio + screen={capturePath is not null})");
-            var answer = await CloudAskAttachmentsAsync(attachments, VoiceAskPrompt);
+            ResetEarlySpeech();
+            var answer = await CloudAskAttachmentsAsync(attachments, VoiceAskPrompt, MaybeSpeakFirstSentence);
             if (!string.IsNullOrWhiteSpace(answer))
                 DisplayAnswer(answer.Trim(), "Voice ask — answered by Woob in Muse chat too.");
             else
@@ -420,7 +505,8 @@ public partial class OverlayWindow : Window
             }
             _lastWatchAskUtc = DateTime.UtcNow;
             Log.Info($"watch: screen changed (diff {diff:0.0}, fg={fg}); asking Woob");
-            var answer = await CloudAskAsync(path, WatchPrompt);
+            ResetEarlySpeech();
+            var answer = await CloudAskAsync(path, WatchPrompt, MaybeSpeakFirstSentence);
             if (!_watchEnabled)
             {
                 Log.Info("watch: answer arrived after watch was turned off (suppressed)");
@@ -459,7 +545,7 @@ public partial class OverlayWindow : Window
         CardBody.Text = clean.Length > 1500 ? clean[..1500] + "…" : clean;
         CardStatus.Text = status;
         PositionBottomRight();
-        if (Options.CompanionVoiceEnabled) _voice.Speak(clean);
+        if (Options.CompanionVoiceEnabled) SpeakRemainderAfterEarly(clean);
     }
 
     private void OnClosed(object? sender, EventArgs e)
@@ -605,6 +691,7 @@ public partial class OverlayWindow : Window
         if (!IsVisible) Show();
         Card.Visibility = Visibility.Visible;
         CardTitle.Visibility = Visibility.Visible; // status heading; hidden once the answer shows
+        ResetEarlySpeech();
         CaptureDot.Visibility = Visibility.Visible;
         CardTitle.Text = "Looking at your screen...";
         CardBody.Text = "Capturing the game window only.";
@@ -631,7 +718,8 @@ public partial class OverlayWindow : Window
                 try
                 {
                     var answer = await CloudAskAsync(path,
-                        "Describe what's happening in this game screenshot, tell me what to do next, and roast my choices a bit. Be very brief (max 35 words) — snappy one-liner energy.");
+                        "Describe what's happening in this game screenshot, tell me what to do next, and roast my choices a bit. Be very brief (max 35 words) — snappy one-liner energy.",
+                        MaybeSpeakFirstSentence);
                     if (!string.IsNullOrWhiteSpace(answer))
                     {
                         // Just the WOOB label (in XAML) then the actual response —

@@ -38,6 +38,14 @@ public sealed class VoiceService : IDisposable
     private readonly object _playLock = new();
     private readonly System.Collections.Generic.Queue<byte[]> _segments = new();
     private bool _segmentPlaying;
+    private volatile bool _streamActive;
+    private volatile bool _sapiPlaying;
+    private volatile bool _utteranceActive;
+
+    /// <summary>Raised when queued speech fully drains (stream segments + download done, or SAPI idle).</summary>
+    public event Action? PlaybackFinished;
+
+    public bool IsPlaying => _utteranceActive || _segmentPlaying || _streamActive || _sapiPlaying;
 
     public string? VoiceName { get; private set; }
 
@@ -47,6 +55,7 @@ public sealed class VoiceService : IDisposable
         var clean = CleanForSpeech(text);
         if (clean.Length == 0) return;
         var gen = Interlocked.Increment(ref _speakGen);
+        _utteranceActive = true;
         StopPlaybackOnly();
         _ = Task.Run(async () =>
         {
@@ -58,6 +67,9 @@ public sealed class VoiceService : IDisposable
     public void Stop()
     {
         Interlocked.Increment(ref _speakGen);
+        _utteranceActive = false;
+        _streamActive = false;
+        _sapiPlaying = false;
         StopPlaybackOnly();
         try { _synth?.SpeakAsyncCancelAll(); } catch { /* best effort */ }
     }
@@ -154,7 +166,7 @@ public sealed class VoiceService : IDisposable
 
     /// <summary>
     /// POST /api/hatch/voice/tts/stream (SSE tts.delta base64 mp3). Starts
-    /// playback as soon as ~12KB has arrived and chains further segments as
+    /// playback as soon as ~8KB has arrived and chains further segments as
     /// they stream in. Returns true if any audio was started.
     /// </summary>
     private async Task<bool> TryStreamPlayAsync(string voiceId, string text, int gen)
@@ -178,11 +190,12 @@ public sealed class VoiceService : IDisposable
             var total = 0;
             var buffer = new System.Collections.Generic.List<byte>();
             await using var stream = await resp.Content.ReadAsStreamAsync();
+            _streamActive = true;
             using var reader = new StreamReader(stream);
             string? line;
             while ((line = await reader.ReadLineAsync()) is not null)
             {
-                if (gen != Volatile.Read(ref _speakGen)) return started;
+                if (gen != Volatile.Read(ref _speakGen)) { _streamActive = false; return started; }
                 if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
                 var json = line[5..].Trim();
                 if (json == "[DONE]") break;
@@ -203,7 +216,7 @@ public sealed class VoiceService : IDisposable
                 var chunk = Convert.FromBase64String(b64);
                 buffer.AddRange(chunk);
                 total += chunk.Length;
-                if (!started && buffer.Count >= 12288)
+                if (!started && buffer.Count >= 8192)
                 {
                     EnqueueSegment(buffer.ToArray(), gen);
                     buffer.Clear();
@@ -221,11 +234,13 @@ public sealed class VoiceService : IDisposable
                 EnqueueSegment(buffer.ToArray(), gen);
                 started = true;
             }
+            _streamActive = false;
             Log.Info($"Woob voice (real): stream done, {total}b total, played={started}");
             return started;
         }
         catch (Exception ex)
         {
+            _streamActive = false;
             Log.Warn($"streaming Woob TTS failed: {ex.Message}");
             return false;
         }
@@ -283,15 +298,28 @@ public sealed class VoiceService : IDisposable
 
     private void PlayNextSegment(int gen)
     {
-        byte[]? bytes;
+        byte[]? bytes = null;
+        var fireFinished = false;
         lock (_playLock)
         {
             if (_segments.Count == 0)
             {
                 _segmentPlaying = false;
-                return;
+                fireFinished = !_streamActive; // mid-stream drain is not "finished"
             }
-            bytes = _segments.Dequeue();
+            else
+            {
+                bytes = _segments.Dequeue();
+            }
+        }
+        if (bytes is null)
+        {
+            if (fireFinished)
+            {
+                _utteranceActive = false;
+                try { PlaybackFinished?.Invoke(); } catch { /* handler best effort */ }
+            }
+            return;
         }
         if (gen != Volatile.Read(ref _speakGen))
         {
@@ -353,13 +381,25 @@ public sealed class VoiceService : IDisposable
     private void SpeakSapi(string text)
     {
         EnsureConfigured();
-        if (_synth is null) return;
+        if (_synth is null)
+        {
+            _utteranceActive = false;
+            try { PlaybackFinished?.Invoke(); } catch { /* handler best effort */ }
+            return;
+        }
         try
         {
             _synth.SpeakAsyncCancelAll();
+            _sapiPlaying = true;
             _synth.SpeakAsync(text);
         }
-        catch (Exception ex) { Log.Warn($"TTS speak failed: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _sapiPlaying = false;
+            _utteranceActive = false;
+            Log.Warn($"TTS speak failed: {ex.Message}");
+            try { PlaybackFinished?.Invoke(); } catch { /* handler best effort */ }
+        }
     }
 
     private void EnsureConfigured()
@@ -369,6 +409,12 @@ public sealed class VoiceService : IDisposable
         try
         {
             _synth = new SpeechSynthesizer { Rate = 1, Volume = 100 };
+            _synth.SpeakCompleted += (_, _) =>
+            {
+                _sapiPlaying = false;
+                _utteranceActive = false;
+                try { PlaybackFinished?.Invoke(); } catch { /* handler best effort */ }
+            };
             var voices = _synth.GetInstalledVoices();
             var pick = voices.FirstOrDefault(v => v.VoiceInfo.Name.Contains("David", StringComparison.OrdinalIgnoreCase))
                 ?? voices.FirstOrDefault(v => v.VoiceInfo.Culture?.Name.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true)
