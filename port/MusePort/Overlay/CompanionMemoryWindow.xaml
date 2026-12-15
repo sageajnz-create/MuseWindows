@@ -1,0 +1,38 @@
+<Window x:Class="MusePort.Overlay.CompanionMemoryWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Woob companion — memory &amp; roast level"
+        Width="480" Height="420"
+        MinWidth="420" MinHeight="340"
+        WindowStartupLocation="CenterOwner"
+        Background="#0E1A2B"
+        Foreground="#E8EEF6">
+    <DockPanel Margin="16">
+        <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,10"
+                   Text="Woob reads these notes before every reply (build, goals, habits — ammo for callbacks and roasts). Tip: grant write access to %LOCALAPPDATA%\MusePort and Woob can update this file himself from chat."/>
+
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                <TextBlock Text="Roast level:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <ComboBox x:Name="RoastCombo" Width="170" SelectedIndex="1">
+                    <ComboBoxItem Content="1 · Mild teasing"/>
+                    <ComboBoxItem Content="2 · Spicy (default)"/>
+                    <ComboBoxItem Content="3 · Feral (still jokes)"/>
+                </ComboBox>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="CancelBtn" Content="Cancel" Width="90" Margin="0,0,8,0" Click="Cancel_Click"/>
+                <Button x:Name="SaveBtn" Content="Save" Width="90" Click="Save_Click"/>
+            </StackPanel>
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+            <TextBox x:Name="NoteText" Width="320" Height="26" VerticalContentAlignment="Center"
+                     ToolTip="e.g. Playing Bleed Bow Deadeye, lvl 87, scuffed armour"/>
+            <Button Content="Add note" Width="90" Margin="8,0,0,0" Click="Add_Click"/>
+            <Button Content="Remove" Width="80" Margin="8,0,0,0" Click="Remove_Click"/>
+        </StackPanel>
+
+        <ListBox x:Name="NotesList" Background="#13233A" BorderBrush="#26405F" Foreground="#E8EEF6"/>
+    </DockPanel>
+</Window>

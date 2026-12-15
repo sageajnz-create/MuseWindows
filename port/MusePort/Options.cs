@@ -23,6 +23,7 @@ public static class Options
     public static bool TestOverlayAsk { get; private set; }
     public static bool TestMediaShare { get; private set; }
     public static string? TestTalkPath { get; private set; }
+    public static bool TestCompanionDialog { get; private set; }
     public static string OverlaySideChatTitle { get; private set; } = "Woob PoE companion";
     public static string? GrantFolderPath { get; private set; }
     public static string GrantMode { get; private set; } = "read";
@@ -48,13 +49,17 @@ public static class Options
     public static bool CompanionVoiceEnabled { get; private set; } = true;
     private static bool? _voiceFlag;
 
+    /// <summary>Roast intensity 1 (mild) .. 3 (feral). Default 2 (spicy).</summary>
+    public static int CompanionRoastLevel { get; private set; } = 2;
+    private static int? _roastFlag;
+
     private static void WriteCompanionSettings()
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(CompanionSettingsPath)!);
             File.WriteAllText(CompanionSettingsPath,
-                JsonSerializer.Serialize(new { enabled = CompanionEnabled, watch = CompanionWatchEnabled, voice = CompanionVoiceEnabled }));
+                JsonSerializer.Serialize(new { enabled = CompanionEnabled, watch = CompanionWatchEnabled, voice = CompanionVoiceEnabled, roast = CompanionRoastLevel }));
         }
         catch (Exception ex) { Log.Warn($"companion setting save failed: {ex.Message}"); }
     }
@@ -80,18 +85,27 @@ public static class Options
         WriteCompanionSettings();
     }
 
-    private static (bool Enabled, bool Watch, bool Voice) LoadCompanionSettingsFromDisk()
+    /// <summary>Set roast level (1..3) and persist it for future launches.</summary>
+    public static void SetCompanionRoastLevel(int level)
+    {
+        CompanionRoastLevel = Math.Clamp(level, 1, 3);
+        WriteCompanionSettings();
+    }
+
+    private static (bool Enabled, bool Watch, bool Voice, int Roast) LoadCompanionSettingsFromDisk()
     {
         try
         {
-            if (!File.Exists(CompanionSettingsPath)) return (true, false, true);
+            if (!File.Exists(CompanionSettingsPath)) return (true, false, true, 2);
             using var doc = JsonDocument.Parse(File.ReadAllText(CompanionSettingsPath));
             var enabled = !doc.RootElement.TryGetProperty("enabled", out var e) || e.ValueKind != JsonValueKind.False;
             var watch = doc.RootElement.TryGetProperty("watch", out var w) && w.ValueKind == JsonValueKind.True;
             var voice = !doc.RootElement.TryGetProperty("voice", out var v) || v.ValueKind != JsonValueKind.False;
-            return (enabled, watch, voice);
+            var roast = doc.RootElement.TryGetProperty("roast", out var r) && r.ValueKind == JsonValueKind.Number
+                ? Math.Clamp(r.GetInt32(), 1, 3) : 2;
+            return (enabled, watch, voice, roast);
         }
-        catch { return (true, false, true); }
+        catch { return (true, false, true, 2); }
     }
 
     public static void Parse(string[] args)
@@ -115,6 +129,7 @@ public static class Options
             else if (a == "--test-overlay-ask") TestOverlayAsk = true;
             else if (a == "--test-media-share") TestMediaShare = true;
             else if (a.StartsWith("--test-talk=")) TestTalkPath = a["--test-talk=".Length..];
+            else if (a == "--test-companion-dialog") TestCompanionDialog = true;
             else if (a.StartsWith("--overlay-side-chat=")) OverlaySideChatTitle = a["--overlay-side-chat=".Length..];
             else if (a == "--companion-off") _companionFlag = false;
             else if (a == "--companion-on") _companionFlag = true;
@@ -122,6 +137,7 @@ public static class Options
             else if (a == "--no-watch") _watchFlag = false;
             else if (a == "--voice") _voiceFlag = true;
             else if (a == "--no-voice") _voiceFlag = false;
+            else if (a.StartsWith("--roast=") && int.TryParse(a["--roast=".Length..], out var roast)) _roastFlag = Math.Clamp(roast, 1, 3);
             else if (a.StartsWith("--grant-folder=")) GrantFolderPath = a["--grant-folder=".Length..];
             else if (a.StartsWith("--grant-mode=")) GrantMode = a["--grant-mode=".Length..].ToLowerInvariant();
             else if (a.StartsWith("--check-access=")) CheckAccessPath = a["--check-access=".Length..];
@@ -131,6 +147,7 @@ public static class Options
         CompanionEnabled = _companionFlag ?? persisted.Enabled;
         CompanionWatchEnabled = _watchFlag ?? persisted.Watch;
         CompanionVoiceEnabled = _voiceFlag ?? persisted.Voice;
+        CompanionRoastLevel = _roastFlag ?? persisted.Roast;
         WebRoot ??= FindWebRoot();
     }
 

@@ -23,7 +23,7 @@ public partial class App : System.Windows.Application
         }
         if (Options.GrantFolderPath is { } firstGrantPath) ApplyGrantFolderRequest(firstGrantPath, Options.GrantMode);
 
-        Log.Info($"MusePort starting: mode={Options.Mode} embed={Options.Embed} proxy={Options.Proxy} companion={(Options.CompanionEnabled ? "on" : "off")} watch={(Options.CompanionWatchEnabled ? "on" : "off")} voice={(Options.CompanionVoiceEnabled ? "on" : "off")} webroot={Options.WebRoot} userdata={Options.UserDataDir} capture={Options.CapturePath ?? "(none)"}");
+        Log.Info($"MusePort starting: mode={Options.Mode} embed={Options.Embed} proxy={Options.Proxy} companion={(Options.CompanionEnabled ? "on" : "off")} watch={(Options.CompanionWatchEnabled ? "on" : "off")} voice={(Options.CompanionVoiceEnabled ? "on" : "off")} roast={Options.CompanionRoastLevel} webroot={Options.WebRoot} userdata={Options.UserDataDir} capture={Options.CapturePath ?? "(none)"}");
         var window = new MainWindow();
         MainWindow = window;
         window.Show();

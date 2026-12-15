@@ -65,6 +65,12 @@ public partial class MainWindow : Window
         Log.Info($"Woob voice {(enabled ? "on" : "off")} (persisted)");
     }
 
+    private void ShowCompanionMemoryDialog()
+    {
+        var d = new Overlay.CompanionMemoryWindow { Owner = this };
+        d.ShowDialog();
+    }
+
     /// <summary>Companion on/off (tray menu + Ctrl+Shift+W): persists the
     /// setting, shows/hides the overlay, syncs the tray checkmark.</summary>
     public void SetCompanionEnabled(bool enabled)
@@ -290,6 +296,12 @@ public partial class MainWindow : Window
             {
                 _ = RunTalkTestAsync(talkPath);
                 // fall through: navigation/init proceed as normal
+            }
+
+            if (Options.TestCompanionDialog)
+            {
+                new Overlay.CompanionMemoryWindow { Owner = this }.Show();
+                Log.Info("test-companion-dialog shown");
             }
 
             if (Options.Mode == "local")
@@ -671,10 +683,21 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Standing style for Woob companion replies: casual, funny, playful roasts.</summary>
-    private const string WoobStylePrefix =
-        "Reply as Woob, my gaming companion: keep it casual and funny, drop the formal/AI voice, " +
-        "and playfully roast my choices (build, gear, positioning, \"one more pull\" decisions) — jokes only, never mean. ";
+    /// <summary>Standing style for Woob companion replies: casual, funny, roast level + memory notes.</summary>
+    private static string BuildStylePrefix(IReadOnlyList<string> memoryNotes)
+    {
+        var roast = Options.CompanionRoastLevel switch
+        {
+            1 => "lightly tease",
+            3 => "feral-roast (still jokes only, never actually mean)",
+            _ => "playfully roast",
+        };
+        var s = "Reply as Woob, my gaming companion: keep it casual and funny, drop the formal/AI voice, " +
+                $"and {roast} my choices (build, gear, positioning, \"one more pull\" decisions). ";
+        var mem = Overlay.CompanionMemory.SummaryOf(memoryNotes);
+        if (mem.Length > 0) s += $"Remember about me: {mem}. ";
+        return s;
+    }
 
     /// <summary>
     /// Cloud Ask route for the Woob overlay: sends a capture to Muse chat via
@@ -811,7 +834,9 @@ public partial class MainWindow : Window
             var optionsJson = targetSessionId is null
                 ? "undefined"
                 : JsonSerializer.Serialize(new { preConnectFallback = new { threadId = targetSessionId } });
-            var styledQuestion = WoobStylePrefix + question;
+            var memoryNotes = Overlay.CompanionMemory.Load();
+            Log.Info($"AskWoob: memory notes={memoryNotes.Count} roast={Options.CompanionRoastLevel}");
+            var styledQuestion = BuildStylePrefix(memoryNotes) + question;
             var script = $"(()=>{{try{{window.endoHatch.send({JsonSerializer.Serialize(styledQuestion)}, {JsonSerializer.Serialize(attach)}, {JsonSerializer.Serialize(sendId)}, undefined, {optionsJson}); return 'sent';}}catch(e){{return 'err:'+e.message}}}})()";
             var sendRes = await core.ExecuteScriptAsync(script);
             Log.Info($"AskWoob send -> {sendRes}");
@@ -1183,6 +1208,7 @@ public partial class MainWindow : Window
                 Checked = Options.CompanionVoiceEnabled,
             };
             menu.Items.Add(_voiceMenuItem);
+            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Woob memory & roast level…", null, (_, _) => ShowCompanionMemoryDialog()));
             menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("(hotkeys: W companion, L watch, R talk, V voice)") { Enabled = false });
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Quit", null, (_, _) =>
