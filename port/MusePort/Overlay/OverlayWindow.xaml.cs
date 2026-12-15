@@ -90,7 +90,6 @@ public partial class OverlayWindow : Window
     private static readonly System.Text.RegularExpressions.Regex FirstSentenceRe =
         new(@"^.{20,}?[.!?](?=\s|$)", System.Text.RegularExpressions.RegexOptions.Singleline);
     private volatile string _earlySpoken = "";
-    private string? _pendingRemainder;
     private volatile bool _earlyDebugLogged;
 
     public const string VoiceAskPrompt =
@@ -232,21 +231,14 @@ public partial class OverlayWindow : Window
     /// <summary>Voice callouts on/off (host persists; off also cuts current speech).</summary>
     public void SetVoiceEnabled(bool enabled)
     {
-        if (!enabled)
-        {
-            _pendingRemainder = null;
-            _voice.PlaybackFinished -= OnVoiceFinished;
-            _voice.Stop();
-        }
+        if (!enabled) _voice.Stop();
         Log.Info($"Woob voice {(enabled ? "enabled" : "disabled")}");
     }
 
     private void ResetEarlySpeech()
     {
         _earlySpoken = "";
-        _pendingRemainder = null;
         _earlyDebugLogged = false;
-        _voice.PlaybackFinished -= OnVoiceFinished;
     }
 
     /// <summary>Partial-reply callback (daemon thread): speak the first complete sentence ASAP.</summary>
@@ -285,32 +277,19 @@ public partial class OverlayWindow : Window
 
     private void SpeakRemainderAfterEarly(string clean)
     {
-        var toSpeak = clean;
         var early = _earlySpoken;
-        if (early.Length > 0 && clean.StartsWith(early, StringComparison.Ordinal))
-            toSpeak = clean[early.Length..].Trim();
         _earlySpoken = "";
-        if (toSpeak.Length == 0) return;
-        if (_voice.IsPlaying)
+        if (early.Length > 0 && clean.StartsWith(early, StringComparison.Ordinal))
         {
-            _pendingRemainder = toSpeak;
-            _voice.PlaybackFinished -= OnVoiceFinished;
-            _voice.PlaybackFinished += OnVoiceFinished;
+            var remainder = clean[early.Length..].Trim();
+            if (remainder.Length == 0) return;
+            _voice.QueueSpeech(remainder); // synthesizes in parallel while sentence 1 plays
             Log.Info("Woob early-voice: remainder queued behind first sentence");
         }
         else
         {
-            _voice.Speak(toSpeak);
+            _voice.Speak(clean);
         }
-    }
-
-    private void OnVoiceFinished()
-    {
-        _voice.PlaybackFinished -= OnVoiceFinished;
-        var pending = _pendingRemainder;
-        _pendingRemainder = null;
-        if (!string.IsNullOrWhiteSpace(pending) && Options.CompanionVoiceEnabled)
-            _voice.Speak(pending);
     }
 
     private void ToggleTalk()

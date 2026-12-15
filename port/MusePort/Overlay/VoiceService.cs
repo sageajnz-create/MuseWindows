@@ -49,6 +49,10 @@ public sealed class VoiceService : IDisposable
 
     public string? VoiceName { get; private set; }
 
+    private readonly object _queueLock = new();
+    private readonly System.Collections.Generic.Queue<string> _textQueue = new();
+    private Task? _pumpTask;
+
     /// <summary>Speak text now (real Woob voice when reachable, else local TTS), interrupting prior speech.</summary>
     public void Speak(string text)
     {
@@ -57,11 +61,23 @@ public sealed class VoiceService : IDisposable
         var gen = Interlocked.Increment(ref _speakGen);
         _utteranceActive = true;
         StopPlaybackOnly();
-        _ = Task.Run(async () =>
+        lock (_queueLock)
         {
-            var spoken = await TrySpeakWoobAsync(clean, gen);
-            if (!spoken && gen == Volatile.Read(ref _speakGen)) SpeakSapi(clean);
-        });
+            _textQueue.Clear();
+            _textQueue.Enqueue(clean);
+        }
+        EnsurePump(gen);
+    }
+
+    /// <summary>Append text to the current speech session (plays after queued speech;
+    /// its audio synthesizes in parallel while the current utterance plays).</summary>
+    public void QueueSpeech(string text)
+    {
+        var clean = CleanForSpeech(text);
+        if (clean.Length == 0) return;
+        _utteranceActive = true;
+        lock (_queueLock) _textQueue.Enqueue(clean);
+        EnsurePump(Volatile.Read(ref _speakGen));
     }
 
     public void Stop()
@@ -70,8 +86,159 @@ public sealed class VoiceService : IDisposable
         _utteranceActive = false;
         _streamActive = false;
         _sapiPlaying = false;
+        lock (_queueLock) _textQueue.Clear();
         StopPlaybackOnly();
         try { _synth?.SpeakAsyncCancelAll(); } catch { /* best effort */ }
+    }
+
+    private void EnsurePump(int gen)
+    {
+        lock (_queueLock)
+        {
+            if (_pumpTask is { IsCompleted: false }) return;
+            _pumpTask = Task.Run(() => PumpAsync(gen));
+        }
+    }
+
+    /// <summary>
+    /// Sequential speech pump: plays utterances in order, prefetches the next
+    /// utterance's audio download while the current one plays (no silence gap
+    /// between sentences). First utterance of a session uses incremental
+    /// streaming playback for fastest first audio.
+    /// </summary>
+    private async Task PumpAsync(int gen)
+    {
+        string? prefetchText = null;
+        Task<byte[]?>? prefetchTask = null;
+        try
+        {
+            var firstInSession = true;
+            while (gen == Volatile.Read(ref _speakGen))
+            {
+                string text;
+                byte[]? bytes = null;
+                var playedViaStream = false;
+
+                if (prefetchTask is not null)
+                {
+                    text = prefetchText!;
+                    bytes = await prefetchTask;
+                    prefetchTask = null;
+                    prefetchText = null;
+                }
+                else
+                {
+                    lock (_queueLock)
+                    {
+                        if (_textQueue.Count == 0) return;
+                        text = _textQueue.Dequeue();
+                    }
+                    var voiceId = await GetVoiceIdAsync();
+                    if (voiceId is not null && gen == Volatile.Read(ref _speakGen) && firstInSession)
+                    {
+                        // Fastest first audio: play streaming chunks as they arrive.
+                        playedViaStream = await TryStreamPlayAsync(voiceId, text, gen);
+                        if (playedViaStream)
+                        {
+                            firstInSession = false;
+                            StartPrefetch(gen, ref prefetchText, ref prefetchTask);
+                            await WaitForDrainAsync(gen);
+                            continue;
+                        }
+                    }
+                    firstInSession = false;
+                    if (bytes is null) bytes = await SynthesizeToBytesAsync(text, gen);
+                }
+
+                if (gen != Volatile.Read(ref _speakGen)) return;
+                if (bytes is not null && bytes.Length > 0)
+                {
+                    Log.Info($"Woob voice (real): playing queued utterance ({bytes.Length}b)");
+                    EnqueueSegment(bytes, gen);
+                    StartPrefetch(gen, ref prefetchText, ref prefetchTask);
+                    await WaitForDrainAsync(gen);
+                }
+                else
+                {
+                    await SpeakSapiAndWaitAsync(text, gen);
+                }
+            }
+        }
+        catch (Exception ex) { Log.Warn($"voice pump failed: {ex.Message}"); }
+        finally
+        {
+            bool restart;
+            lock (_queueLock)
+            {
+                _pumpTask = null;
+                restart = _textQueue.Count > 0;
+            }
+            if (restart) EnsurePump(Volatile.Read(ref _speakGen));
+        }
+    }
+
+    private void StartPrefetch(int gen, ref string? prefetchText, ref Task<byte[]?>? prefetchTask)
+    {
+        if (prefetchTask is not null) return;
+        lock (_queueLock)
+        {
+            if (_textQueue.Count == 0) return;
+            prefetchText = _textQueue.Dequeue();
+        }
+        var t = prefetchText;
+        prefetchTask = Task.Run(() => SynthesizeToBytesAsync(t, gen));
+    }
+
+    private async Task<byte[]?> SynthesizeToBytesAsync(string text, int gen)
+    {
+        var voiceId = await GetVoiceIdAsync();
+        if (voiceId is null || gen != Volatile.Read(ref _speakGen)) return null;
+        var bytes = await DownloadStreamBytesAsync(voiceId, text, gen);
+        if (bytes is not null) return bytes;
+        return await TryBufferedTtsAsync(voiceId, text, gen);
+    }
+
+    private async Task WaitForDrainAsync(int gen)
+    {
+        var tcs = new TaskCompletionSource();
+        Action handler = () => tcs.TrySetResult();
+        PlaybackFinished += handler;
+        try
+        {
+            while ((_segmentPlaying || _streamActive || _sapiPlaying)
+                   && gen == Volatile.Read(ref _speakGen))
+            {
+                var done = await Task.WhenAny(tcs.Task, Task.Delay(200));
+                if (done == tcs.Task) break;
+            }
+        }
+        finally { PlaybackFinished -= handler; }
+    }
+
+    private async Task SpeakSapiAndWaitAsync(string text, int gen)
+    {
+        EnsureConfigured();
+        if (_synth is null || gen != Volatile.Read(ref _speakGen)) return;
+        var synth = _synth;
+        var tcs = new TaskCompletionSource();
+        void Handler(object? s, SpeakCompletedEventArgs e)
+        {
+            synth.SpeakCompleted -= Handler;
+            tcs.TrySetResult();
+        }
+        synth.SpeakCompleted += Handler;
+        try
+        {
+            _sapiPlaying = true;
+            synth.SpeakAsync(text);
+            await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+        }
+        catch (Exception ex) { Log.Warn($"TTS speak failed: {ex.Message}"); }
+        finally
+        {
+            synth.SpeakCompleted -= Handler;
+            _sapiPlaying = false;
+        }
     }
 
     /// <summary>Pre-resolve voice id + cookies so the first roast doesn't pay lookup latency.
@@ -99,31 +266,38 @@ public sealed class VoiceService : IDisposable
         });
     }
 
-    private async Task<bool> TrySpeakWoobAsync(string text, int gen)
+    /// <summary>Download the full streaming TTS response to bytes (prefetch path; no playback).</summary>
+    private async Task<byte[]?> DownloadStreamBytesAsync(string voiceId, string text, int gen)
     {
         try
         {
-            var voiceId = await GetVoiceIdAsync();
-            if (voiceId is null || gen != Volatile.Read(ref _speakGen)) return false;
-
-            // Stream first: playback starts on the first chunks while the rest
-            // generates (fastest time-to-voice for live roasts). Buffered is fallback.
-            if (await TryStreamPlayAsync(voiceId, text, gen)) return true;
-            if (gen != Volatile.Read(ref _speakGen)) return false;
-            var bytes = await TryBufferedTtsAsync(voiceId, text, gen);
-            if (bytes is null || bytes.Length == 0 || gen != Volatile.Read(ref _speakGen))
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://muse.ai/api/hatch/voice/tts/stream");
+            await AddAuthHeadersAsync(req);
+            req.Headers.Remove("Accept");
+            req.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new { voiceId, text, audioFormat = "mp3" }), Encoding.UTF8, "application/json");
+            using var resp = await Http.SendAsync(req);
+            if (!resp.IsSuccessStatusCode)
             {
-                Log.Warn("Woob TTS failed (falling back to local voice)");
-                return false;
+                var errBody = await resp.Content.ReadAsStringAsync();
+                Log.Warn($"Woob TTS stream download POST -> {(int)resp.StatusCode} body={errBody[..Math.Min(220, errBody.Length)]}");
+                return null;
             }
-            Log.Info($"Woob voice (real, buffered): speaking via voice id (len={voiceId.Length}), audio {bytes.Length}b");
-            EnqueueSegment(bytes, gen);
-            return true;
+            var sse = await resp.Content.ReadAsStringAsync();
+            if (gen != Volatile.Read(ref _speakGen)) return null;
+            using var ms = new MemoryStream();
+            foreach (Match m in Regex.Matches(sse, "\"audio\"\\s*:\\s*\"([A-Za-z0-9+/=]+)\""))
+            {
+                var chunk = Convert.FromBase64String(m.Groups[1].Value);
+                await ms.WriteAsync(chunk, 0, chunk.Length);
+            }
+            return ms.Length > 0 ? ms.ToArray() : null;
         }
         catch (Exception ex)
         {
-            Log.Warn($"Woob TTS failed ({ex.Message}); falling back to local voice");
-            return false;
+            Log.Warn($"stream download Woob TTS failed: {ex.Message}");
+            return null;
         }
     }
 
@@ -333,7 +507,7 @@ public sealed class VoiceService : IDisposable
         {
             stream = new MemoryStream(bytes);
             reader = new NAudio.Wave.Mp3FileReader(stream);
-            player = new NAudio.Wave.WaveOutEvent();
+            player = new NAudio.Wave.WaveOutEvent { DesiredLatency = 200 };
             lock (_playLock) { _player = player; _reader = reader; }
             var p = player; var r = reader; var s = stream;
             player.PlaybackStopped += (_, _) =>
