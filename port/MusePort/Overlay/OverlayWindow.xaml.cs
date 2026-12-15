@@ -32,6 +32,8 @@ public partial class OverlayWindow : Window
     //   Ctrl+Shift+T  toggle click-through
     //   Ctrl+Shift+H  minimize / restore answer card (M alias via Ctrl+Shift+M)
     //   Ctrl+Shift+L  watch mode (live companion loop) on/off
+    //   Ctrl+Shift+R  push-to-talk toggle (record/stop+ask)
+    //   Ctrl+Shift+V  voice callouts on/off
     private const int HotkeyShowHide = 0xB001;
     private const int HotkeyAsk = 0xB002;
     private const int HotkeyClickThrough = 0xB003;
@@ -39,6 +41,8 @@ public partial class OverlayWindow : Window
     private const int HotkeyToggleCardAlt = 0xB005;
     private const int HotkeyCompanionToggle = 0xB006;
     private const int HotkeyWatchToggle = 0xB007;
+    private const int HotkeyTalkToggle = 0xB008;
+    private const int HotkeyVoiceToggle = 0xB009;
 
     private const uint ModControl = 0x0002;
     private const uint ModShift = 0x0004;
@@ -49,6 +53,8 @@ public partial class OverlayWindow : Window
     private const uint VkM = 0x4D;
     private const uint VkW = 0x57;
     private const uint VkL = 0x4C;
+    private const uint VkR = 0x52;
+    private const uint VkV = 0x56;
 
     private const int GwlExStyle = -20;
     private const int WsExTransparent = 0x00000020;
@@ -77,12 +83,28 @@ public partial class OverlayWindow : Window
     /// Set by the app host (MainWindow.AskWoobAsync).</summary>
     public Func<string, string, Task<string?>>? CloudAskAsync { get; set; }
 
+    /// <summary>Multi-attachment ask route (push-to-talk audio + screenshot).</summary>
+    public Func<IReadOnlyList<string>, string, Task<string?>>? CloudAskAttachmentsAsync { get; set; }
+
+    public const string VoiceAskPrompt =
+        "Voice message from me (audio attached, plus a screenshot of what I'm looking at): transcribe what I said in the audio, " +
+        "then answer it like you normally would — casual, roast me if deserved. Be brief (max 80 words).";
+
     /// <summary>Invoked by the always-on Ctrl+Shift+W master switch; the host
     /// flips persisted companion state (tray menu shares the same path).</summary>
     public Action? CompanionToggleRequested { get; set; }
 
     /// <summary>Invoked by Ctrl+Shift+L; the host flips persisted watch state.</summary>
     public Action? WatchToggleRequested { get; set; }
+
+    /// <summary>Invoked by Ctrl+Shift+V; the host flips persisted voice state.</summary>
+    public Action? VoiceToggleRequested { get; set; }
+
+    private readonly VoiceService _voice = new();
+    private NAudio.Wave.WaveInEvent? _waveIn;
+    private NAudio.Wave.WaveFileWriter? _waveWriter;
+    private string? _talkPath;
+    private bool _recording;
 
     // ---- Watch mode (live companion loop) ----
     private const int WatchIntervalSeconds = 15;
@@ -124,7 +146,7 @@ public partial class OverlayWindow : Window
         if (Options.CompanionEnabled) RegisterHotkeys();
         if (Options.CompanionEnabled && Options.CompanionWatchEnabled) StartWatch();
 
-        Log.Info("Woob overlay loaded (Ctrl+Shift+W companion on/off, Ctrl+Shift+L watch, Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+H minimize card, Ctrl+Shift+T click-through)");
+        Log.Info("Woob overlay loaded (Ctrl+Shift+W companion on/off, Ctrl+Shift+L watch, Ctrl+Shift+R talk, Ctrl+Shift+V voice, Ctrl+Shift+O show/hide, Ctrl+Shift+A ask, Ctrl+Shift+H minimize card, Ctrl+Shift+T click-through)");
     }
 
     private void RegisterMasterHotkey()
@@ -143,6 +165,8 @@ public partial class OverlayWindow : Window
         RegisterHotKey(_hwnd, HotkeyToggleCard, ModControl | ModShift, VkH);
         RegisterHotKey(_hwnd, HotkeyToggleCardAlt, ModControl | ModShift, VkM);
         RegisterHotKey(_hwnd, HotkeyWatchToggle, ModControl | ModShift, VkL);
+        RegisterHotKey(_hwnd, HotkeyTalkToggle, ModControl | ModShift, VkR);
+        RegisterHotKey(_hwnd, HotkeyVoiceToggle, ModControl | ModShift, VkV);
         _hotkeysRegistered = true;
     }
 
@@ -155,6 +179,8 @@ public partial class OverlayWindow : Window
         UnregisterHotKey(_hwnd, HotkeyToggleCard);
         UnregisterHotKey(_hwnd, HotkeyToggleCardAlt);
         UnregisterHotKey(_hwnd, HotkeyWatchToggle);
+        UnregisterHotKey(_hwnd, HotkeyTalkToggle);
+        UnregisterHotKey(_hwnd, HotkeyVoiceToggle);
         _hotkeysRegistered = false;
     }
 
@@ -172,6 +198,8 @@ public partial class OverlayWindow : Window
         else
         {
             StopWatch();
+            CancelRecording();
+            _voice.Stop();
             UnregisterHotkeys();
             if (IsVisible) Hide();
         }
@@ -191,6 +219,139 @@ public partial class OverlayWindow : Window
             StopWatch();
         }
         Log.Info($"Woob watch mode {(enabled ? "on" : "off")}");
+    }
+
+    /// <summary>Voice callouts on/off (host persists; off also cuts current speech).</summary>
+    public void SetVoiceEnabled(bool enabled)
+    {
+        if (!enabled) _voice.Stop();
+        Log.Info($"Woob voice {(enabled ? "enabled" : "disabled")}");
+    }
+
+    private void ToggleTalk()
+    {
+        if (_recording) _ = FinishTalkAsync();
+        else StartTalk();
+    }
+
+    private void StartTalk()
+    {
+        try
+        {
+            _talkPath = Path.Combine(Path.GetTempPath(), "museport-talk.wav");
+            var format = new NAudio.Wave.WaveFormat(16000, 16, 1);
+            _waveWriter = new NAudio.Wave.WaveFileWriter(_talkPath, format);
+            _waveIn = new NAudio.Wave.WaveInEvent { WaveFormat = format, BufferMilliseconds = 100 };
+            var writer = _waveWriter;
+            _waveIn.DataAvailable += (_, e) =>
+            {
+                try { writer.Write(e.Buffer, 0, e.BytesRecorded); } catch { /* best effort */ }
+            };
+            _waveIn.StartRecording();
+            _recording = true;
+            Card.Visibility = Visibility.Visible;
+            CardTitle.Visibility = Visibility.Visible;
+            CardTitle.Text = "Listening...";
+            CardBody.Text = "Speak now — press Ctrl+Shift+R again when you're done. I'll grab your screen too.";
+            CardStatus.Text = "Push-to-talk (toggle). Nothing is sent until you finish.";
+            CaptureDot.Visibility = Visibility.Visible;
+            PositionBottomRight();
+            Log.Info("Woob push-to-talk: recording started");
+        }
+        catch (Exception ex)
+        {
+            _recording = false;
+            CleanupTalk();
+            Card.Visibility = Visibility.Visible;
+            CardTitle.Visibility = Visibility.Visible;
+            CardTitle.Text = "Mic unavailable";
+            CardBody.Text = $"Couldn't start the microphone: {ex.Message}";
+            CardStatus.Text = "Ctrl+Shift+A still works.";
+            Log.Warn($"push-to-talk start failed: {ex.Message}");
+        }
+    }
+
+    private async Task FinishTalkAsync()
+    {
+        var path = _talkPath;
+        string? capturePath = null;
+        try
+        {
+            try { _waveIn?.StopRecording(); } catch { /* best effort */ }
+            CleanupTalk();
+            _recording = false;
+            if (!IsVisible || !Options.CompanionEnabled) return;
+
+            CardTitle.Visibility = Visibility.Visible;
+            CardTitle.Text = "Thinking...";
+            CardBody.Text = "Got it — sending your voice note (plus your screen) to Woob...";
+            CardStatus.Text = "Voice ask in flight.";
+
+            if (path is null || !File.Exists(path) || new FileInfo(path).Length < 1000)
+            {
+                CardTitle.Text = "Didn't catch that";
+                CardBody.Text = "That recording came back empty/silent. Hold the mic closer and try Ctrl+Shift+R again.";
+                CardStatus.Text = "Voice ask failed.";
+                Log.Info("Woob push-to-talk: empty recording");
+                return;
+            }
+            if (CloudAskAttachmentsAsync is null)
+            {
+                CardTitle.Text = "Voice unavailable";
+                CardBody.Text = "Voice ask route isn't wired up in this build. Ctrl+Shift+A still works.";
+                return;
+            }
+
+            capturePath = await Task.Run(CaptureService.CaptureForegroundWindow);
+            var attachments = new List<string> { path };
+            if (capturePath is not null) attachments.Add(capturePath);
+            Log.Info($"Woob push-to-talk: sending voice note ({new FileInfo(path).Length}b audio + screen={capturePath is not null})");
+            var answer = await CloudAskAttachmentsAsync(attachments, VoiceAskPrompt);
+            if (!string.IsNullOrWhiteSpace(answer))
+                DisplayAnswer(answer.Trim(), "Voice ask — answered by Woob in Muse chat too.");
+            else
+            {
+                CardTitle.Text = "No answer";
+                CardBody.Text = "Woob didn't answer the voice ask (gateway busy/down?). Try Ctrl+Shift+A.";
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"push-to-talk finish failed: {ex.Message}");
+        }
+        finally
+        {
+            if (path is not null)
+            {
+                try { File.Delete(path); } catch { /* temp cleanup best-effort */ }
+            }
+            if (capturePath is not null)
+            {
+                try { File.Delete(capturePath); } catch { /* temp cleanup best-effort */ }
+            }
+            CaptureDot.Visibility = _watchEnabled ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void CancelRecording()
+    {
+        if (!_recording && _waveIn is null && _waveWriter is null) return;
+        _recording = false;
+        try { _waveIn?.StopRecording(); } catch { /* best effort */ }
+        CleanupTalk();
+        if (_talkPath is not null)
+        {
+            try { File.Delete(_talkPath); } catch { /* best effort */ }
+            _talkPath = null;
+        }
+    }
+
+    private void CleanupTalk()
+    {
+        try { _waveIn?.Dispose(); } catch { /* ignore */ }
+        _waveIn = null;
+        try { _waveWriter?.Dispose(); } catch { /* ignore */ }
+        _waveWriter = null;
     }
 
     private void StartWatch()
@@ -297,11 +458,14 @@ public partial class OverlayWindow : Window
         CardBody.Text = clean.Length > 1500 ? clean[..1500] + "…" : clean;
         CardStatus.Text = status;
         PositionBottomRight();
+        if (Options.CompanionVoiceEnabled) _voice.Speak(clean);
     }
 
     private void OnClosed(object? sender, EventArgs e)
     {
         StopWatch();
+        CancelRecording();
+        _voice.Dispose();
         UnregisterHotkeys();
         if (_masterHotkeyRegistered && _hwnd != IntPtr.Zero)
             UnregisterHotKey(_hwnd, HotkeyCompanionToggle);
@@ -387,6 +551,12 @@ public partial class OverlayWindow : Window
                 break;
             case HotkeyWatchToggle:
                 WatchToggleRequested?.Invoke();
+                break;
+            case HotkeyTalkToggle:
+                ToggleTalk();
+                break;
+            case HotkeyVoiceToggle:
+                VoiceToggleRequested?.Invoke();
                 break;
         }
         return IntPtr.Zero;

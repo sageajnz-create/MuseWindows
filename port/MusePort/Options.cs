@@ -22,6 +22,7 @@ public static class Options
     public static string? TestOpenLink { get; private set; }
     public static bool TestOverlayAsk { get; private set; }
     public static bool TestMediaShare { get; private set; }
+    public static string? TestTalkPath { get; private set; }
     public static string OverlaySideChatTitle { get; private set; } = "Woob PoE companion";
     public static string? GrantFolderPath { get; private set; }
     public static string GrantMode { get; private set; } = "read";
@@ -42,13 +43,18 @@ public static class Options
     public static bool CompanionWatchEnabled { get; private set; }
     private static bool? _watchFlag;
 
+    /// <summary>Woob voice callouts (TTS) on/off; default on.
+    /// Resolved like CompanionEnabled: CLI --voice/--no-voice > companion.json > on.</summary>
+    public static bool CompanionVoiceEnabled { get; private set; } = true;
+    private static bool? _voiceFlag;
+
     private static void WriteCompanionSettings()
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(CompanionSettingsPath)!);
             File.WriteAllText(CompanionSettingsPath,
-                JsonSerializer.Serialize(new { enabled = CompanionEnabled, watch = CompanionWatchEnabled }));
+                JsonSerializer.Serialize(new { enabled = CompanionEnabled, watch = CompanionWatchEnabled, voice = CompanionVoiceEnabled }));
         }
         catch (Exception ex) { Log.Warn($"companion setting save failed: {ex.Message}"); }
     }
@@ -67,17 +73,25 @@ public static class Options
         WriteCompanionSettings();
     }
 
-    private static (bool Enabled, bool Watch) LoadCompanionSettingsFromDisk()
+    /// <summary>Set voice callouts on/off and persist it for future launches.</summary>
+    public static void SetCompanionVoiceEnabled(bool enabled)
+    {
+        CompanionVoiceEnabled = enabled;
+        WriteCompanionSettings();
+    }
+
+    private static (bool Enabled, bool Watch, bool Voice) LoadCompanionSettingsFromDisk()
     {
         try
         {
-            if (!File.Exists(CompanionSettingsPath)) return (true, false);
+            if (!File.Exists(CompanionSettingsPath)) return (true, false, true);
             using var doc = JsonDocument.Parse(File.ReadAllText(CompanionSettingsPath));
             var enabled = !doc.RootElement.TryGetProperty("enabled", out var e) || e.ValueKind != JsonValueKind.False;
             var watch = doc.RootElement.TryGetProperty("watch", out var w) && w.ValueKind == JsonValueKind.True;
-            return (enabled, watch);
+            var voice = !doc.RootElement.TryGetProperty("voice", out var v) || v.ValueKind != JsonValueKind.False;
+            return (enabled, watch, voice);
         }
-        catch { return (true, false); }
+        catch { return (true, false, true); }
     }
 
     public static void Parse(string[] args)
@@ -100,11 +114,14 @@ public static class Options
             else if (a.StartsWith("--test-open-link=")) TestOpenLink = a["--test-open-link=".Length..];
             else if (a == "--test-overlay-ask") TestOverlayAsk = true;
             else if (a == "--test-media-share") TestMediaShare = true;
+            else if (a.StartsWith("--test-talk=")) TestTalkPath = a["--test-talk=".Length..];
             else if (a.StartsWith("--overlay-side-chat=")) OverlaySideChatTitle = a["--overlay-side-chat=".Length..];
             else if (a == "--companion-off") _companionFlag = false;
             else if (a == "--companion-on") _companionFlag = true;
             else if (a == "--watch") _watchFlag = true;
             else if (a == "--no-watch") _watchFlag = false;
+            else if (a == "--voice") _voiceFlag = true;
+            else if (a == "--no-voice") _voiceFlag = false;
             else if (a.StartsWith("--grant-folder=")) GrantFolderPath = a["--grant-folder=".Length..];
             else if (a.StartsWith("--grant-mode=")) GrantMode = a["--grant-mode=".Length..].ToLowerInvariant();
             else if (a.StartsWith("--check-access=")) CheckAccessPath = a["--check-access=".Length..];
@@ -113,6 +130,7 @@ public static class Options
         var persisted = LoadCompanionSettingsFromDisk();
         CompanionEnabled = _companionFlag ?? persisted.Enabled;
         CompanionWatchEnabled = _watchFlag ?? persisted.Watch;
+        CompanionVoiceEnabled = _voiceFlag ?? persisted.Voice;
         WebRoot ??= FindWebRoot();
     }
 

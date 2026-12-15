@@ -47,6 +47,22 @@ public partial class MainWindow : Window
         Log.Info($"Woob watch mode {(enabled ? "on" : "off")} (persisted)");
     }
 
+    private System.Windows.Forms.ToolStripMenuItem? _voiceMenuItem;
+
+    /// <summary>Voice callouts on/off (tray menu + Ctrl+Shift+V): persists the
+    /// setting; off also cuts any speech in progress.</summary>
+    public void SetCompanionVoiceEnabled(bool enabled)
+    {
+        Options.SetCompanionVoiceEnabled(enabled);
+        CompanionOverlay?.SetVoiceEnabled(enabled);
+        if (_voiceMenuItem is not null)
+        {
+            _voiceMenuItem.Checked = enabled;
+            _voiceMenuItem.Text = enabled ? "Woob voice: On" : "Woob voice: Off";
+        }
+        Log.Info($"Woob voice {(enabled ? "on" : "off")} (persisted)");
+    }
+
     /// <summary>Companion on/off (tray menu + Ctrl+Shift+W): persists the
     /// setting, shows/hides the overlay, syncs the tray checkmark.</summary>
     public void SetCompanionEnabled(bool enabled)
@@ -237,6 +253,12 @@ public partial class MainWindow : Window
             if (Options.TestMediaShare)
             {
                 _ = RunMediaShareTestAsync();
+                // fall through: navigation/init proceed as normal
+            }
+
+            if (Options.TestTalkPath is { } talkPath)
+            {
+                _ = RunTalkTestAsync(talkPath);
                 // fall through: navigation/init proceed as normal
             }
 
@@ -630,7 +652,14 @@ public partial class MainWindow : Window
     /// collects the assistant reply from daemon-connection chat events.
     /// Returns the answer text, or null on failure/timeout.
     /// </summary>
-    public async Task<string?> AskWoobAsync(string capturePath, string question)
+    public Task<string?> AskWoobAsync(string capturePath, string question) =>
+        AskWoobCoreAsync(new[] { capturePath }, question);
+
+    /// <summary>Like AskWoobAsync but with arbitrary attachments (e.g. push-to-talk audio + screenshot).</summary>
+    public Task<string?> AskWoobWithAttachmentsAsync(IReadOnlyList<string> paths, string question) =>
+        AskWoobCoreAsync(paths, question);
+
+    private async Task<string?> AskWoobCoreAsync(IReadOnlyList<string> attachmentPaths, string question)
     {
         if (!await _askLock.WaitAsync(0)) return null;
         string? sendId = null;
@@ -697,8 +726,6 @@ public partial class MainWindow : Window
         {
             var core = WebView.CoreWebView2;
             if (core is null || !_initSent) return null;
-            var bytes = await File.ReadAllBytesAsync(capturePath);
-            if (bytes.Length > 40 * 1024 * 1024) return null;
 
             sendId = Guid.NewGuid().ToString();
             var resultTcs = new TaskCompletionSource<string?>();
@@ -719,16 +746,22 @@ public partial class MainWindow : Window
             if (targetSessionId is not null)
                 await Daemon.DaemonClient.SubscribeSessionAsync(targetSessionId);
 
-            var attach = new[]
+            var attach = new List<Dictionary<string, object?>>();
+            foreach (var p in attachmentPaths)
             {
-                new Dictionary<string, object?>
+                var b = await File.ReadAllBytesAsync(p);
+                if (b.Length == 0 || b.Length > 40 * 1024 * 1024) continue;
+                var mime = MimeForPath(p);
+                attach.Add(new Dictionary<string, object?>
                 {
-                    ["dataBase64"] = Convert.ToBase64String(bytes),
-                    ["mimeType"] = "image/png",
-                    ["filename"] = Path.GetFileName(capturePath),
-                    ["category"] = "image",
-                },
-            };
+                    ["dataBase64"] = Convert.ToBase64String(b),
+                    ["mimeType"] = mime,
+                    ["filename"] = Path.GetFileName(p),
+                    ["category"] = mime.StartsWith("audio", StringComparison.OrdinalIgnoreCase) ? "audio"
+                        : mime.StartsWith("video", StringComparison.OrdinalIgnoreCase) ? "video" : "image",
+                });
+            }
+            if (attach.Count == 0) return null;
             var optionsJson = targetSessionId is null
                 ? "undefined"
                 : JsonSerializer.Serialize(new { preConnectFallback = new { threadId = targetSessionId } });
@@ -1074,7 +1107,14 @@ public partial class MainWindow : Window
                 Checked = Options.CompanionWatchEnabled,
             };
             menu.Items.Add(_watchMenuItem);
-            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("(hotkeys: Ctrl+Shift+W companion, Ctrl+Shift+L watch)") { Enabled = false });
+            _voiceMenuItem = new System.Windows.Forms.ToolStripMenuItem(
+                Options.CompanionVoiceEnabled ? "Woob voice: On" : "Woob voice: Off",
+                null, (_, _) => SetCompanionVoiceEnabled(!Options.CompanionVoiceEnabled))
+            {
+                Checked = Options.CompanionVoiceEnabled,
+            };
+            menu.Items.Add(_voiceMenuItem);
+            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("(hotkeys: W companion, L watch, R talk, V voice)") { Enabled = false });
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Quit", null, (_, _) =>
             {
@@ -1172,6 +1212,21 @@ public partial class MainWindow : Window
             Log.Info($"media-share test result: {result}");
         }
         catch (Exception ex) { Log.Warn($"media-share test failed: {ex.Message}"); }
+        System.Windows.Application.Current.Shutdown();
+    }
+
+    private async Task RunTalkTestAsync(string wavPath)
+    {
+        try
+        {
+            var waited = 0;
+            while (!_initSent && waited < 30000) { await Task.Delay(500); waited += 500; }
+            await Task.Delay(2000);
+            var answer = await AskWoobWithAttachmentsAsync(new[] { wavPath },
+                "Voice message from me (audio attached): transcribe what I said in the audio, then answer it like you normally would — casual, roast me if deserved. Be brief (max 80 words).");
+            Log.Info($"talk-test answer: {answer ?? "(null)"}");
+        }
+        catch (Exception ex) { Log.Warn($"talk-test failed: {ex.Message}"); }
         System.Windows.Application.Current.Shutdown();
     }
 
